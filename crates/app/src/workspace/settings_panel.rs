@@ -2237,6 +2237,17 @@ fn tabs_card(s: &Settings, ui: &Ui) -> AnyElement {
                 st.sidebar_follow = !st.sidebar_follow;
             }),
         ))
+        // How many folders the sidebar's Recent section lists.
+        .child(sub_row(
+            t!("settings.sidebar_recent"),
+            choice(
+                "sidebar-recent",
+                &crate::settings::SIDEBAR_RECENT_CHOICES.map(|n| (n, Cow::Owned(n.to_string()))),
+                s.sidebar_recent,
+                |st, v| st.sidebar_recent = v,
+                ui,
+            ),
+        ))
         .into_any_element()
 }
 

@@ -27,6 +27,8 @@ const STARTUP_WAIT: Duration = Duration::from_millis(60);
 pub(crate) const RESTORED_WINDOWS_MAX: usize = 20;
 /// Number of recent folders to remember.
 pub(crate) const RECENT_MAX: usize = 50;
+/// How many recent folders the sidebar's Recent section can list, as Settings offers them.
+pub(crate) const SIDEBAR_RECENT_CHOICES: [usize; 5] = [10, 15, 20, 25, 30];
 /// Max favorite tiles; further pins go to the list below.
 pub(crate) const FAVORITES_MAX: usize = 12;
 
@@ -60,6 +62,9 @@ pub(crate) enum SidebarSection {
     Network,
     /// Added in 0.11; 0.10 skips the name (`known_sections`) and shows the Shelf.
     Shelf,
+    /// The folders opened last, under the favorites. Versions without it skip the name
+    /// (`known_sections`).
+    Recent,
 }
 
 /// Reads the collapsed sections, skipping names this version doesn't know (a section added later):
@@ -739,6 +744,8 @@ pub(crate) struct Settings {
     /// only opens where the user opens it (#299). Off for new installs, as in File Explorer
     /// (#416); a settings file that stores a value keeps it.
     pub(crate) sidebar_follow: bool,
+    /// How many folders the sidebar's Recent section lists (one of [`SIDEBAR_RECENT_CHOICES`]).
+    pub(crate) sidebar_recent: usize,
     /// Sidebar sections collapsed to their heading. Before 0.8 only This PC could collapse
     /// (`this_pc_collapsed`, see [`Settings::migrate_this_pc_collapsed`]).
     #[serde(deserialize_with = "known_sections")]
@@ -1012,6 +1019,7 @@ impl Default for Settings {
             sidebar_collapsed: false,
             sidebar_peek: false,
             sidebar_follow: false,
+            sidebar_recent: 20,
             collapsed_sections: Vec::new(),
             hidden_sections: Vec::new(),
             font: String::new(),

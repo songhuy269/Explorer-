@@ -2660,6 +2660,98 @@ impl Sidebar {
     }
 
     /// Pinned-list row for the Recycle Bin. Click opens it here (Ctrl: new tab; middle click: a new tab behind).
+    /// The Recent section: the folders opened last (`Settings::recent`, newest first), as many as
+    /// Settings asks for (`sidebar_recent`). Collapses to its heading and hides like the others.
+    fn render_recent(&self, items: &mut Vec<AnyElement>, cx: &mut Context<Self>) {
+        let settings = &SettingsStore::global(cx).read(cx).settings;
+        if settings.is_hidden(SidebarSection::Recent) {
+            return;
+        }
+        let collapsed = settings.is_collapsed(SidebarSection::Recent);
+        let count = settings
+            .sidebar_recent
+            .clamp(1, crate::settings::RECENT_MAX);
+        let paths: Vec<PathBuf> = settings.recent.iter().take(count).cloned().collect();
+        if paths.is_empty() {
+            return;
+        }
+        if !items.is_empty() {
+            items.push(section_rule(section_id(SidebarSection::Recent).0));
+        }
+        items.push(
+            self.section_header(SidebarSection::Recent, collapsed, Vec::new(), cx)
+                .into_any_element(),
+        );
+        if collapsed {
+            return;
+        }
+        for (ix, path) in paths.into_iter().enumerate() {
+            items.push(self.recent_row(ix, path, cx));
+        }
+    }
+
+    /// One Recent row: the folder's name, its path as the tooltip. A click opens it (Ctrl: in a
+    /// new tab), a middle click opens it in a tab behind, the right button shows the folder's
+    /// menu.
+    fn recent_row(&self, ix: usize, path: PathBuf, cx: &mut Context<Self>) -> AnyElement {
+        let label = display_name(&path);
+        let tip: SharedString = path.display().to_string().into();
+        let (open, middle, menu) = (path.clone(), path.clone(), path);
+        div()
+            .id(("recent-row", ix))
+            .a11y(gpui::Role::TreeItem, label.clone())
+            .h(theme::h_row_side())
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(theme::s_4())
+            .pl(theme::s_4())
+            .pr(theme::s_8())
+            .rounded(theme::r_8())
+            .cursor_pointer()
+            .hover(|s| s.bg(theme::wash()))
+            // Same width as a tree chevron, so the icon lines up with the folders above.
+            .child(div().size(theme::s_20()).flex_none())
+            .child(kind_icon(FileKind::Folder, theme::icon()))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .pl(theme::s_4())
+                    .child(label),
+            )
+            .on_click(cx.listener(move |_, e: &ClickEvent, _, cx| {
+                cx.emit(SidebarEvent::Open {
+                    path: open.clone(),
+                    modifiers: e.modifiers(),
+                });
+            }))
+            .on_mouse_down(
+                MouseButton::Middle,
+                cx.listener(move |_, e: &MouseDownEvent, _, cx| {
+                    cx.emit(SidebarEvent::OpenMiddle {
+                        path: middle.clone(),
+                        modifiers: e.modifiers,
+                    });
+                }),
+            )
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |_, e: &MouseDownEvent, _, cx| {
+                    cx.stop_propagation();
+                    cx.emit(SidebarEvent::FolderMenu {
+                        path: menu.clone(),
+                        depth: 0,
+                        favorite: false,
+                        position: e.position,
+                    });
+                }),
+            )
+            .tooltip(move |_, cx| cx.new(|_| Tooltip(tip.clone())).into())
+            .into_any_element()
+    }
+
     fn render_recycle_row(&self, _cx: &mut Context<Self>) -> AnyElement {
         let open = self.props.recycle_open;
         let menu = vec![
@@ -3275,6 +3367,7 @@ fn section_id(section: SidebarSection) -> (&'static str, SharedString) {
         SidebarSection::Network => ("network-header", t!("sidebar.network")),
         // The Shelf's row, not a heading; the name is what the menu of the empty space lists.
         SidebarSection::Shelf => ("shelf-row", t!("shelf.title")),
+        SidebarSection::Recent => ("recent-header", t!("sidebar.recent")),
     };
     (id, title.into_owned().into())
 }
@@ -3288,15 +3381,17 @@ const fn section_icon(section: SidebarSection) -> Icon {
         SidebarSection::ThisPc => Icon::Drive,
         SidebarSection::Network => Icon::Globe,
         SidebarSection::Shelf => Icon::Shelf,
+        SidebarSection::Recent => Icon::History,
     }
 }
 
 /// The sections that can be hidden (#323, #387), in the order the menu of the sidebar's empty
 /// space lists them.
-const HIDEABLE: [SidebarSection; 5] = [
+const HIDEABLE: [SidebarSection; 6] = [
     SidebarSection::Home,
     SidebarSection::Favorites,
     SidebarSection::Shelf,
+    SidebarSection::Recent,
     SidebarSection::ThisPc,
     SidebarSection::Network,
 ];
@@ -5493,6 +5588,8 @@ impl Sidebar {
             self.drop_in(SidebarSection::Favorites, &mut items, start);
         }
         let pins_end = items.len();
+        // The folders opened last, under the favorites.
+        self.render_recent(&mut items, cx);
         // After the favorites are drawn: whether the current folder is one of them is known.
         if !this_pc_collapsed && !this_pc_hidden {
             self.schedule_follow(current.as_ref(), &places, cx);
@@ -5655,6 +5752,12 @@ impl Sidebar {
                             ),
                     )
                     .child(self.new_tab_button())
+                    // Brave in a new tab (`browser_page.rs`).
+                    .child(super::browser_page::brave_button("new-brave").on_click(
+                        self.on_window(|this, _: &ClickEvent, window, cx| {
+                            this.open_brave_tab(window, cx);
+                        }),
+                    ))
                     .child(Workspace::workspaces_button(self.workspace.clone()))
                     .child(tab_layout_button(false)),
             });

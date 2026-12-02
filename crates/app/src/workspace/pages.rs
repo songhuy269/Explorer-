@@ -42,6 +42,8 @@ pub(super) struct Pages {
     pub(super) homes: Vec<super::home_page::HomeView>,
     /// Open What's new page.
     pub(super) whats_new: Option<super::whats_new_page::WhatsNewView>,
+    /// Open Brave pages, one per tab at most (`browser_page.rs`).
+    pub(super) browsers: Vec<super::browser_page::BrowserView>,
     /// The tab a page tab is being opened from, until the page takes it as its opener.
     opener: Option<EntityId>,
 }
@@ -53,6 +55,7 @@ pub(super) enum PageKind {
     Recycle,
     Home,
     WhatsNew,
+    Browser,
 }
 
 impl PageKind {
@@ -62,6 +65,7 @@ impl PageKind {
             Self::Recycle => rust_i18n::t!("recycle.title"),
             Self::Home => rust_i18n::t!("home.title"),
             Self::WhatsNew => rust_i18n::t!("whats_new.title"),
+            Self::Browser => rust_i18n::t!("browser.title"),
         };
         title.into_owned()
     }
@@ -72,6 +76,7 @@ impl PageKind {
             Self::Recycle => Icon::Trash,
             Self::Home => Icon::KfHome,
             Self::WhatsNew => Icon::Bolt,
+            Self::Browser => Icon::Globe,
         }
     }
 }
@@ -92,6 +97,9 @@ impl Pages {
         if self.whats_new.as_ref().is_some_and(|p| owns(&p.owner)) {
             return Some(PageKind::WhatsNew);
         }
+        if self.browsers.iter().any(|p| owns(&p.owner)) {
+            return Some(PageKind::Browser);
+        }
         None
     }
 
@@ -109,6 +117,7 @@ impl Pages {
             self.recycle = None;
         }
         self.homes.retain(|p| p.owner.view != view);
+        self.browsers.retain(|p| p.owner.view != view);
         if self
             .whats_new
             .as_ref()
@@ -121,7 +130,11 @@ impl Pages {
     /// The pages `view` owns stay open over `path`, the folder it was moved to. Returns whether
     /// it owns one.
     fn keep_over(&mut self, view: EntityId, path: &std::path::Path) -> bool {
-        let homes = self.homes.iter_mut().map(|p| &mut p.owner);
+        let homes = self
+            .homes
+            .iter_mut()
+            .map(|p| &mut p.owner)
+            .chain(self.browsers.iter_mut().map(|p| &mut p.owner));
         let owners = [
             self.settings.as_mut().map(|p| &mut p.owner),
             self.recycle.as_mut().map(|p| &mut p.owner),
@@ -310,6 +323,14 @@ impl Workspace {
             self.pages.recycle.take().map(|p| p.owner)
         } else if self.whats_new_open() {
             self.pages.whats_new.take().map(|p| p.owner)
+        } else if self.browser_open() {
+            let here = self.active_view().entity_id();
+            let ix = self
+                .pages
+                .browsers
+                .iter()
+                .position(|p| p.owner.view == here)?;
+            Some(self.pages.browsers.remove(ix).owner.clone())
         } else {
             None
         }
@@ -317,7 +338,11 @@ impl Workspace {
 
     /// Whether a page covers the active tab.
     pub(super) fn page_shown(&self) -> bool {
-        self.home_open() || self.settings_open() || self.recycle_open() || self.whats_new_open()
+        self.home_open()
+            || self.settings_open()
+            || self.recycle_open()
+            || self.whats_new_open()
+            || self.browser_open()
     }
 
     /// Whether the page is visible, i.e. the active tab owns it.
@@ -410,7 +435,7 @@ impl Workspace {
         let existing = match kind {
             PageKind::Settings => self.pages.settings.as_ref().map(|p| &p.owner),
             PageKind::Recycle => self.pages.recycle.as_ref().map(|p| &p.owner),
-            PageKind::Home | PageKind::WhatsNew => None,
+            PageKind::Home | PageKind::WhatsNew | PageKind::Browser => None,
         };
         if let Some(ix) = existing.and_then(|owner| self.tab_of(owner)) {
             self.flash_tab(ix, cx);
@@ -423,7 +448,7 @@ impl Workspace {
             PageKind::Home => self.open_home_fresh(true, true, window, cx),
             PageKind::Settings => self.open_settings(&super::OpenSettings, window, cx),
             PageKind::Recycle => self.open_recycle(true, window, cx),
-            PageKind::WhatsNew => return,
+            PageKind::WhatsNew | PageKind::Browser => return,
         }
         // The page took the tab it opened as the active one: the tab that was shown comes back.
         if let Some(ix) = self.tabs.iter().position(|t| t.id == back) {
@@ -478,6 +503,7 @@ impl Workspace {
                     || self.settings_open()
                     || self.recycle_open()
                     || self.whats_new_open()
+                    || self.browser_open()
             })
             .map(|(title, _)| title);
         if let Some(page) = page {
@@ -592,6 +618,7 @@ impl Workspace {
                     || self.settings_open()
                     || self.recycle_open()
                     || self.whats_new_open()
+                    || self.browser_open()
             })
             .map(|(title, _)| title)
     }
