@@ -196,7 +196,8 @@ pub(crate) use arke_platform::windows::video::{
 // Arke's own pipe: the resident process listens on it, later launches send it what to open
 #[cfg(windows)]
 pub(crate) use super::windows::pipe::{
-    Listener, ask, listen, process_exe, quit_resident_of, resident_exists, send, serve,
+    Listener, ask, listen, process_exe, quit_resident_of, replace_other_copy, resident_exists,
+    send, serve,
 };
 
 // OS strings as the system's 16-bit units, exactly (protocols, the command line), and the

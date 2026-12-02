@@ -163,6 +163,8 @@ fn main() {
     println!("cargo:rustc-env=ARKE_CHANNEL={channel}");
     println!("cargo:rustc-env=ARKE_COMMIT={commit}");
     println!("cargo:rustc-env=ARKE_RELEASES_REPO={repo}");
+    // SH's build number (`build_info::SH_BUILD`), read with `option_env!`.
+    println!("cargo:rerun-if-env-changed=SH_BUILD");
     // Rerun on a new commit so dev builds don't show a stale hash. A path that doesn't exist would
     // rerun the script on every build, so outside a checkout nothing is watched.
     if let Some(git) = git_dir(&manifest.join("../..")) {

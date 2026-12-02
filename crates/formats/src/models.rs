@@ -8,6 +8,7 @@
 //!   it ([`skp`]).
 //! - AutoCAD (`.dwg`, `.dwt`): the preview image in the file's header (BMP or PNG) and the format
 //!   version ([`dwg`]). The drawing itself is not read: its format is closed.
+//! - AutoCAD DXF (`.dxf`): read whole and drawn here, lines on paper ([`dxf`]).
 //! - 3ds Max (`.max`) and Revit (`.rvt`, `.rfa`, `.rte`, `.rft`): both are OLE compound files
 //!   ([`cfb`]). 3ds Max keeps a thumbnail and scene totals in its summary streams, Revit a PNG
 //!   preview and the version and worksharing state ([`ole`]).
@@ -21,6 +22,7 @@
 
 pub mod cfb;
 pub mod dwg;
+pub mod dxf;
 pub mod ifc;
 pub mod ole;
 pub mod skp;
@@ -38,6 +40,8 @@ pub enum ModelKind {
     SketchUp,
     /// AutoCAD drawing
     Dwg,
+    /// AutoCAD drawing exchange file
+    Dxf,
     /// 3ds Max scene
     Max,
     /// Revit project, family or template
@@ -55,6 +59,7 @@ impl ModelKind {
             "stl" => Self::Stl,
             "skp" | "skb" => Self::SketchUp,
             "dwg" | "dwt" => Self::Dwg,
+            "dxf" => Self::Dxf,
             "max" => Self::Max,
             "rvt" | "rfa" | "rte" | "rft" => Self::Revit,
             "ifc" => Self::Ifc,
@@ -66,7 +71,7 @@ impl ModelKind {
     /// Whether reading needs the whole file in memory (STL is drawn from all its triangles); the
     /// others seek to what they need or stream.
     pub const fn reads_whole(self) -> bool {
-        matches!(self, Self::Stl)
+        matches!(self, Self::Stl | Self::Dxf)
     }
 }
 
@@ -158,6 +163,11 @@ pub fn read<R: Read + Seek>(
         }
         ModelKind::SketchUp => skp::info(reader, len),
         ModelKind::Dwg => dwg::info(reader, len),
+        ModelKind::Dxf => {
+            let mut bytes = Vec::new();
+            reader.take(dxf::MAX_BYTES).read_to_end(&mut bytes).ok()?;
+            dxf::info(&bytes, max_side)
+        }
         ModelKind::Max => ole::max_info(reader, len),
         ModelKind::Revit => ole::revit_info(reader, len),
         ModelKind::Ifc => ifc::info(reader, len),

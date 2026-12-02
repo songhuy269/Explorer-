@@ -9,6 +9,10 @@ use gpui::{AnyElement, Image, ImageFormat, IntoElement, ParentElement, Styled, d
 
 use crate::theme;
 
+/// The name the app goes by on screen (title bar, About, taskbar). Its files, settings folder
+/// (`%APPDATA%\\Arke`) and window classes keep Arke's names, so settings carry over.
+pub(crate) const NAME: &str = "SH";
+
 static SMALL: LazyLock<Arc<Image>> =
     LazyLock::new(|| png(include_bytes!("../assets/brand/arke-32.png")));
 static LARGE: LazyLock<Arc<Image>> =

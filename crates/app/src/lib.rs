@@ -306,6 +306,18 @@ fn app_main(mut args: Args) {
         }
         return;
     }
+    // SH: started from a newer exe while an older build is resident: that one quits and this one
+    // takes over (its windows are restored from the saved session), so a new build only needs to
+    // be started. Not for COM (`-Embedding`), which waits on this copy.
+    // Nor when started in the background at sign-in, which must not close a copy the user started.
+    #[cfg(windows)]
+    if !args.embedding
+        && !args.background
+        && let Ok(exe) = std::env::current_exe()
+        && platform::sys::replace_other_copy(&exe, Duration::from_secs(15))
+    {
+        log::info!("an older copy was resident; it quit and this one takes over");
+    }
     // Started by Inno Setup with Windows' RedirectionGuard on (#406): start again through the
     // desktop shell without it, and exit. Here, after the one-shot commands the installer waits for
     // (`--quit` above, `--uninstall` in main), with the log open for why, and before this copy

@@ -22,10 +22,16 @@ jobs:
         with:
           persist-credentials: false
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      # SH's build number: v3, v4... (`build_info::SH_BUILD`, shown in Settings › About).
       - name: build
+        env:
+          SH_BUILD: ${{ github.run_number }}
         run: cargo build --locked --release --bin arke
+      - name: name the exe after its build
+        shell: bash
+        run: cp target/release/arke.exe "SH_v${{ github.run_number }}.exe"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: arke-${{ github.sha }}
-          path: target/release/arke.exe
+          name: SH_v${{ github.run_number }}
+          path: SH_v${{ github.run_number }}.exe
           retention-days: 30

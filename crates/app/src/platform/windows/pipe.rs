@@ -426,6 +426,48 @@ fn quit_at(name: &[u16], exe: &Path, timeout: Duration) -> Quit {
     Quit::StillRunning
 }
 
+/// SH: a new build started while an older one (another exe file) is resident: asks that copy to
+/// quit, as `--quit` would, and waits up to `timeout` for it to be gone, so the new build takes
+/// over. Returns whether another copy was asked to quit. The same exe started again hands over to
+/// the resident copy as before.
+pub(crate) fn replace_other_copy(exe: &Path, timeout: Duration) -> bool {
+    let name = pipe_name();
+    if !pipe_exists(&name) {
+        return false;
+    }
+    let (tx, rx) = flume::bounded(1);
+    let (pipe_name, exe) = (name.clone(), exe.to_path_buf());
+    let spawned = std::thread::Builder::new()
+        .name("sh-replace-copy".into())
+        .spawn(move || {
+            let Ok(pipe) = connect(&pipe_name) else {
+                let _ = tx.send(false);
+                return;
+            };
+            let other = server_pid(&pipe)
+                .and_then(process_exe)
+                .filter(|server| !same_file(server, &exe))
+                .is_some();
+            if other {
+                let _ = talk(&pipe, &encode(&Request::Quit));
+            }
+            let _ = tx.send(other);
+        });
+    if spawned.is_err() || !rx.recv_timeout(CLIENT_TIMEOUT).unwrap_or(false) {
+        return false;
+    }
+    let deadline = std::time::Instant::now() + timeout;
+    while std::time::Instant::now() < deadline {
+        if !pipe_exists(&name) {
+            // The pipe closes as the process exits; give it a moment to finish.
+            std::thread::sleep(Duration::from_millis(500));
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    true
+}
+
 /// The full path of the exe process `pid` runs, if it can be read.
 pub(crate) fn process_exe(pid: u32) -> Option<PathBuf> {
     use windows::Win32::System::Threading::{

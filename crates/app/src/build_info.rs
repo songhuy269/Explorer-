@@ -2,6 +2,18 @@
 
 /// Full version: `0.2.0`, `0.2.0-rc.1`, `0.2.0-nightly.20261110`
 pub(crate) const VERSION: &str = env!("ARKE_VERSION");
+/// SH's build number (`5` for SH v5), set by the build workflow (`SH_BUILD`); `None` for a
+/// build made elsewhere.
+pub(crate) const SH_BUILD: Option<&str> = option_env!("SH_BUILD");
+
+/// The name and build shown on screen: `SH v5`, or `SH` without a build number.
+pub(crate) fn sh_title() -> String {
+    match SH_BUILD.filter(|b| !b.is_empty()) {
+        Some(build) => format!("{} v{build}", crate::brand::NAME),
+        None => crate::brand::NAME.to_string(),
+    }
+}
+
 /// Short commit hash (empty when built outside git)
 pub(crate) const COMMIT: &str = env!("ARKE_COMMIT");
 /// GitHub repo with releases (`owner/name`); empty disables update checks
