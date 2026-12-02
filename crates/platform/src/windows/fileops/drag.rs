@@ -240,10 +240,12 @@ pub(super) fn common_parent(paths: &[PathBuf]) -> Option<&Path> {
 
 /// Whether the top-level window under the cursor is another one than `home`: another program's
 /// window on top of Arke (a launcher toolbar, an always-on-top window), or outside Arke
-/// altogether. Windows that ignore the mouse (the drag image) aren't counted.
+/// altogether. Windows that ignore the mouse (the drag image) aren't counted. Another program's
+/// window inside Arke's (Brave docked in a tab, `brave_dock.rs`) counts too: files dragged over it
+/// go to it through Windows drag and drop, as from File Explorer.
 pub fn other_window_at_cursor(home: HWND) -> bool {
     use windows::Win32::UI::WindowsAndMessaging::{
-        GA_ROOT, GetAncestor, GetCursorPos, WindowFromPoint,
+        GA_ROOT, GetAncestor, GetCursorPos, GetWindowThreadProcessId, WindowFromPoint,
     };
     if home.is_invalid() {
         return false;
@@ -259,7 +261,13 @@ pub fn other_window_at_cursor(home: HWND) -> bool {
         return false;
     }
     // SAFETY: a plain window query; hit is a valid window handle.
-    unsafe { GetAncestor(hit, GA_ROOT) != home }
+    if unsafe { GetAncestor(hit, GA_ROOT) != home } {
+        return true;
+    }
+    let mut pid = 0u32;
+    // SAFETY: hit is a valid window handle; pid is a valid out pointer.
+    unsafe { GetWindowThreadProcessId(hit, Some(&raw mut pid)) };
+    pid != 0 && pid != std::process::id()
 }
 
 /// The top-level window under the cursor and the cursor in its client area (physical pixels).
