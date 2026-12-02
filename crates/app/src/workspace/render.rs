@@ -464,9 +464,19 @@ impl Workspace {
                     })),
             )
             // Brave in a new tab (`browser_page.rs`).
-            .child(super::browser_page::brave_button("strip-new-brave").on_click(cx.listener(
-                |this, _: &ClickEvent, window, cx| this.open_brave_tab(window, cx),
-            )))
+            .child(
+                super::browser_page::dock_button("strip-new-brave", super::browser_page::DockApp::Brave)
+                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                        this.open_brave_tab(window, cx);
+                    })),
+            )
+            // Claude's window in a tab.
+            .child(
+                super::browser_page::dock_button("strip-new-claude", super::browser_page::DockApp::Claude)
+                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                        this.open_claude_tab(window, cx);
+                    })),
+            )
             .child(
                 drag_area("strip-drag", cx)
                     .flex_1()

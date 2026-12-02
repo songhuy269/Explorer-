@@ -265,6 +265,13 @@ fn tabs_card(s: &Settings, ui: &Ui) -> AnyElement {
                 st.sidebar_follow = !st.sidebar_follow;
             }),
         ))
+        // After a drop in another program (the Brave tab): stay on that tab, or go back.
+        .child(sub_row(
+            t!("settings.drop_out_stays"),
+            switch("drop-out-stays", s.drop_out_stays, |st| {
+                st.drop_out_stays = !st.drop_out_stays;
+            }),
+        ))
         // How many folders the sidebar's Recent section lists.
         .child(sub_row(
             t!("settings.sidebar_recent"),

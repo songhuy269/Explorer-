@@ -888,6 +888,9 @@ pub(crate) struct Settings {
     pub(crate) sidebar_follow: bool,
     /// How many folders the sidebar's Recent section lists (one of [`SIDEBAR_RECENT_CHOICES`]).
     pub(crate) sidebar_recent: usize,
+    /// SH: after files dragged out are dropped in another program (the Brave tab), the tab a
+    /// drag rest brought forward stays in front; off, the tab the drag started from comes back.
+    pub(crate) drop_out_stays: bool,
     /// Sidebar sections collapsed to their heading. Before 0.8 only This PC could collapse
     /// (`this_pc_collapsed`, see [`Settings::migrate_this_pc_collapsed`]).
     #[serde(deserialize_with = "known_sections")]
@@ -1162,6 +1165,7 @@ impl Default for Settings {
             sidebar_peek: false,
             sidebar_follow: false,
             sidebar_recent: 20,
+            drop_out_stays: true,
             collapsed_sections: Vec::new(),
             hidden_sections: Vec::new(),
             font: String::new(),

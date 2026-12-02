@@ -339,11 +339,29 @@ impl Sidebar {
                     )
                     .child(self.new_tab_button())
                     // Brave in a new tab (`browser_page.rs`).
-                    .child(crate::workspace::browser_page::brave_button("new-brave").on_click(
-                        self.on_window(|this, _: &gpui::ClickEvent, window, cx| {
-                            this.open_brave_tab(window, cx);
-                        }),
-                    ))
+                    .child(
+                        crate::workspace::browser_page::dock_button(
+                            "new-brave",
+                            crate::workspace::browser_page::DockApp::Brave,
+                        )
+                        .on_click(self.on_window(
+                            |this, _: &gpui::ClickEvent, window, cx| {
+                                this.open_brave_tab(window, cx);
+                            },
+                        )),
+                    )
+                    // Claude's window in a tab.
+                    .child(
+                        crate::workspace::browser_page::dock_button(
+                            "new-claude",
+                            crate::workspace::browser_page::DockApp::Claude,
+                        )
+                        .on_click(self.on_window(
+                            |this, _: &gpui::ClickEvent, window, cx| {
+                                this.open_claude_tab(window, cx);
+                            },
+                        )),
+                    )
                     .child(Workspace::workspaces_button(self.workspace.clone()))
                     .child(tab_layout_button(false)),
             });

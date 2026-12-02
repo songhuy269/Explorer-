@@ -985,7 +985,10 @@ impl Shell for WinShell {
         fileops::drag_out(paths, offers, image, after_lost_press)
             .map(|outcome| match outcome {
                 Some(fileops::DragOutcome::Returned) => crate::shell::DragOutEnd::Returned,
-                _ => crate::shell::DragOutEnd::Finished,
+                Some(fileops::DragOutcome::Copied | fileops::DragOutcome::Moved) => {
+                    crate::shell::DragOutEnd::Dropped
+                }
+                None => crate::shell::DragOutEnd::Finished,
             })
             .map_err(ShellError::from)
     }

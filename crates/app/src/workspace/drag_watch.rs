@@ -200,6 +200,16 @@ fn hand_drag_to_windows(
                 // again.
                 cx.set_global(pending);
             } else {
+                // SH: dropped in another program (the Brave tab, sprung open on the way): the
+                // tabs stay as they are now unless Settings says to go back, as after a cancel.
+                if matches!(end, Ok(crate::shell::DragOutEnd::Dropped))
+                    && crate::settings::SettingsStore::global(cx)
+                        .read(cx)
+                        .settings
+                        .drop_out_stays
+                {
+                    crate::spring::note_drop(cx);
+                }
                 crate::explorer::stop_drag(window, cx);
             }
             window.refresh();

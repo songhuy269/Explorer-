@@ -624,8 +624,10 @@ pub(crate) fn redo_of(op: &FileOp, undo: &Undo) -> Option<FileOp> {
 /// How a drag into another program (Windows drag and drop) ended.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum DragOutEnd {
-    /// Dropped in another program, or cancelled. Arke's drag ends too.
+    /// Cancelled (or the outcome isn't known). Arke's drag ends too.
     Finished,
+    /// Dropped in another program (it copied or moved them). Arke's drag ends too.
+    Dropped,
     /// Dragged back into an Arke window. Windows drag and drop is cancelled and Arke's own drag resumes
     /// (the drop still picks move or copy as usual).
     Returned,
