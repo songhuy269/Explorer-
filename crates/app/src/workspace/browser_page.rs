@@ -30,7 +30,7 @@ const FIND_EVERY: Duration = Duration::from_millis(40);
 /// The Windows side (`brave_dock`); elsewhere there is nothing to dock.
 #[cfg(windows)]
 mod dock {
-    pub(super) use arke_platform::windows::brave_dock::{
+    pub(crate) use arke_platform::windows::brave_dock::{
         DockApp, Styles, alive, app_windows, close, dock, new_window, place, undock, unwatch, watch,
     };
 }
