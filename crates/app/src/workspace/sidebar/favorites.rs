@@ -433,6 +433,98 @@ impl Sidebar {
     }
 
     /// Pinned-list row for the Recycle Bin. Click opens it here (Ctrl: new tab; middle click: a new tab behind).
+    /// The Recent section: the folders opened last (`Settings::recent`, newest first), as many as
+    /// Settings asks for (`sidebar_recent`). Collapses to its heading and hides like the others.
+    pub(super) fn render_recent(&self, items: &mut Vec<AnyElement>, cx: &mut Context<Self>) {
+        let settings = &SettingsStore::global(cx).read(cx).settings;
+        if settings.is_hidden(SidebarSection::Recent) {
+            return;
+        }
+        let collapsed = settings.is_collapsed(SidebarSection::Recent);
+        let count = settings
+            .sidebar_recent
+            .clamp(1, crate::settings::RECENT_MAX);
+        let paths: Vec<PathBuf> = settings.recent.iter().take(count).cloned().collect();
+        if paths.is_empty() {
+            return;
+        }
+        if !items.is_empty() {
+            items.push(section_rule(section_id(SidebarSection::Recent).0));
+        }
+        items.push(
+            self.section_header(SidebarSection::Recent, collapsed, Vec::new(), cx)
+                .into_any_element(),
+        );
+        if collapsed {
+            return;
+        }
+        for (ix, path) in paths.into_iter().enumerate() {
+            items.push(self.recent_row(ix, path, cx));
+        }
+    }
+
+    /// One Recent row: the folder's name, its path as the tooltip. A click opens it (Ctrl: in a
+    /// new tab), a middle click opens it in a tab behind, the right button shows the folder's
+    /// menu.
+    fn recent_row(&self, ix: usize, path: PathBuf, cx: &mut Context<Self>) -> AnyElement {
+        let label = display_name(&path);
+        let tip: SharedString = path.display().to_string().into();
+        let (open, middle, menu) = (path.clone(), path.clone(), path);
+        div()
+            .id(("recent-row", ix))
+            .a11y(gpui::Role::TreeItem, label.clone())
+            .h(theme::h_row_side())
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(theme::s_4())
+            .pl(theme::s_4())
+            .pr(theme::s_8())
+            .rounded(theme::r_8())
+            .cursor_pointer()
+            .hover(|s| s.bg(theme::wash()))
+            // Same width as a tree chevron, so the icon lines up with the folders above.
+            .child(div().size(theme::s_20()).flex_none())
+            .child(crate::explorer::kind_icon(arke_core::filetype::FileKind::Folder, theme::icon()))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .pl(theme::s_4())
+                    .child(label),
+            )
+            .on_click(cx.listener(move |_, e: &ClickEvent, _, cx| {
+                cx.emit(super::SidebarEvent::Open {
+                    path: open.clone(),
+                    modifiers: e.modifiers(),
+                });
+            }))
+            .on_mouse_down(
+                MouseButton::Middle,
+                cx.listener(move |_, e: &MouseDownEvent, _, cx| {
+                    cx.emit(super::SidebarEvent::OpenMiddle {
+                        path: middle.clone(),
+                        modifiers: e.modifiers,
+                    });
+                }),
+            )
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |_, e: &MouseDownEvent, _, cx| {
+                    cx.stop_propagation();
+                    cx.emit(super::SidebarEvent::FolderMenu {
+                        path: menu.clone(),
+                        depth: 0,
+                        favorite: false,
+                        position: e.position,
+                    });
+                }),
+            )
+            .tooltip(move |_, cx| cx.new(|_| crate::workspace::Tooltip(tip.clone())).into())
+            .into_any_element()
+    }
+
     fn render_recycle_row(&self, _cx: &mut Context<Self>) -> AnyElement {
         let open = self.props.recycle_open;
         let menu = vec![

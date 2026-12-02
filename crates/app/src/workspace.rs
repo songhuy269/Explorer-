@@ -26,6 +26,7 @@ use crate::redraw::Stores;
 use crate::settings::{SettingsStore, TabLayout};
 use crate::theme::{self, UiFont as _};
 
+mod browser_page;
 mod dialogs;
 mod drag_watch;
 mod events;

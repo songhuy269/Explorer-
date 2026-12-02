@@ -174,6 +174,8 @@ impl Sidebar {
             self.drop_in(SidebarSection::Favorites, &mut items, start);
         }
         let pins_end = items.len();
+        // The folders opened last, under the favorites.
+        self.render_recent(&mut items, cx);
         // After the favorites are drawn: whether the current folder is one of them is known.
         if !this_pc_collapsed && !this_pc_hidden {
             self.schedule_follow(current.as_ref(), &places, cx);
@@ -336,6 +338,12 @@ impl Sidebar {
                             ),
                     )
                     .child(self.new_tab_button())
+                    // Brave in a new tab (`browser_page.rs`).
+                    .child(crate::workspace::browser_page::brave_button("new-brave").on_click(
+                        self.on_window(|this, _: &gpui::ClickEvent, window, cx| {
+                            this.open_brave_tab(window, cx);
+                        }),
+                    ))
                     .child(Workspace::workspaces_button(self.workspace.clone()))
                     .child(tab_layout_button(false)),
             });

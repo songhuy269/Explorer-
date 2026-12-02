@@ -59,6 +59,8 @@ impl Render for Workspace {
         self.home_follow_navigation(cx);
         self.sync_history_pages(cx);
         self.whats_new_follow_navigation(cx);
+        // Brave pages not shown hide their window (`browser_page.rs`).
+        self.sync_browsers();
         Self::whats_new_on_startup(window, cx);
         self.save_session_if_changed(window, cx);
         self.refresh_compare(cx);
@@ -93,7 +95,9 @@ impl Render for Workspace {
                     None => match self.render_home_page(window, cx) {
                         Some(page) => page,
                         None => {
-                            if let Some(page) = self.render_whats_new_page(window, cx) {
+                            if let Some(page) = self.render_browser_page(window, cx) {
+                                page
+                            } else if let Some(page) = self.render_whats_new_page(window, cx) {
                                 page
                             } else {
                                 self.hand_start_clock(start_clock, cx);
@@ -459,6 +463,10 @@ impl Workspace {
                         this.open_palette(&OpenPalette, window, cx);
                     })),
             )
+            // Brave in a new tab (`browser_page.rs`).
+            .child(super::browser_page::brave_button("strip-new-brave").on_click(cx.listener(
+                |this, _: &ClickEvent, window, cx| this.open_brave_tab(window, cx),
+            )))
             .child(
                 drag_area("strip-drag", cx)
                     .flex_1()
