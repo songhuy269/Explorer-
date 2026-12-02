@@ -26,7 +26,16 @@ jobs:
       - name: build
         env:
           SH_BUILD: ${{ github.run_number }}
-        run: cargo build --locked --release --bin arke
+        shell: bash
+        # Compiler errors are repeated as annotations, readable on the run's page and its API.
+        run: |
+          set -o pipefail
+          if ! cargo build --locked --release --bin arke --message-format short 2>&1 | tee build.log; then
+            grep -E ': error|^error' build.log | head -30 | while IFS= read -r line; do
+              echo "::error::${line}"
+            done
+            exit 1
+          fi
       - name: name the exe after its build
         shell: bash
         run: cp target/release/arke.exe "SH_v${{ github.run_number }}.exe"

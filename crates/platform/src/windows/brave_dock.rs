@@ -9,16 +9,25 @@
 //!
 //! A new window is caught as Windows shows it (a WinEvent hook on the UI thread) and hidden at
 //! once, so it doesn't flash on the desktop before it moves into the tab.
+//!
+//! The keyboard: Arke's window takes the focus back whenever it is activated or clicked, which
+//! left the docked window without keys. Arke's window is subclassed: a click in a docked window
+//! (`WM_PARENTNOTIFY`) gives it the keyboard, a click on Arke's own parts gives it back, and
+//! Arke's window getting the focus (back from another program) passes it on to the docked window
+//! that had it.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
 use std::path::PathBuf;
 
-use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, WPARAM};
+use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, LRESULT, POINT, WPARAM};
+use windows::Win32::Graphics::Gdi::ScreenToClient;
 use windows::Win32::System::Threading::{
     OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
 };
 use windows::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent};
+use windows::Win32::UI::Input::KeyboardAndMouse::SetFocus;
+use windows::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::{
     EVENT_OBJECT_SHOW, EnumWindows, GW_OWNER, GWL_EXSTYLE, GWL_STYLE, GetClassNameW, GetWindow,
     GetWindowLongPtrW, GetWindowTextLengthW, GetWindowThreadProcessId, HWND_TOP, IsWindow,
@@ -273,6 +282,76 @@ pub fn new_window(app: DockApp, before: &HashSet<isize>) -> Option<isize> {
     caught.or_else(|| app_windows(app).into_iter().find(|w| !before.contains(w)))
 }
 
+thread_local! {
+    /// The docked windows (UI thread).
+    static DOCKED: RefCell<HashSet<isize>> = RefCell::new(HashSet::new());
+    /// The docked window the keyboard belongs to (the last one clicked), 0 for Arke's own parts.
+    static KEYS_TO: Cell<isize> = const { Cell::new(0) };
+}
+
+/// Our subclass of Arke's window (`SetWindowSubclass`'s id).
+const SUBCLASS_ID: usize = 0x5348_444B;
+
+/// The docked window under the cursor, if any (the click a `WM_PARENTNOTIFY` tells of).
+fn docked_at_cursor(parent: HWND) -> Option<isize> {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        CWP_SKIPINVISIBLE, ChildWindowFromPointEx, GetCursorPos,
+    };
+    let mut at = POINT::default();
+    // SAFETY: plain queries with valid out pointers on a window handle.
+    unsafe {
+        GetCursorPos(&raw mut at).ok()?;
+        if !ScreenToClient(parent, &raw mut at).as_bool() {
+            return None;
+        }
+        let hit = ChildWindowFromPointEx(parent, at, CWP_SKIPINVISIBLE);
+        let raw = hit.0 as isize;
+        DOCKED.with_borrow(|d| d.contains(&raw)).then_some(raw)
+    }
+}
+
+/// Arke's window, subclassed: who gets the keyboard (see the module's notes).
+unsafe extern "system" fn parent_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+    _: usize,
+    _: usize,
+) -> LRESULT {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        WM_LBUTTONDOWN, WM_MBUTTONDOWN, WM_PARENTNOTIFY, WM_POINTERDOWN, WM_RBUTTONDOWN,
+        WM_SETFOCUS,
+    };
+    let press = |m: u32| {
+        matches!(
+            m,
+            WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN | WM_POINTERDOWN
+        )
+    };
+    // SAFETY: the subclass passes every message on to the window's own procedure.
+    let result = unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) };
+    match msg {
+        WM_PARENTNOTIFY if press((wparam.0 & 0xFFFF) as u32) => {
+            if let Some(child) = docked_at_cursor(hwnd) {
+                KEYS_TO.set(child);
+                // SAFETY: the docked window is a child of this one; their input is attached.
+                let _ = unsafe { SetFocus(Some(self::hwnd(child))) };
+            }
+        }
+        m if press(m) => KEYS_TO.set(0),
+        WM_SETFOCUS => {
+            let to = KEYS_TO.get();
+            // SAFETY: plain window calls; a window gone makes them fail, which is handled.
+            if to != 0 && unsafe { IsWindowVisible(self::hwnd(to)) }.as_bool() {
+                let _ = unsafe { SetFocus(Some(self::hwnd(to))) };
+            }
+        }
+        _ => {}
+    }
+    result
+}
+
 fn hwnd(raw: isize) -> HWND {
     HWND(raw as *mut core::ffi::c_void)
 }
@@ -315,6 +394,10 @@ pub fn dock(child: isize, parent: isize) -> Option<Styles> {
             let _ = ShowWindow(child, SW_RESTORE);
             return None;
         }
+        // Who gets the keyboard is decided on Arke's window (once per window; the same id
+        // replaces it).
+        let _ = SetWindowSubclass(parent, Some(parent_proc), SUBCLASS_ID, 0);
+        DOCKED.with_borrow_mut(|d| d.insert(child.0 as isize));
         let _ = SetWindowPos(
             child,
             Some(HWND_TOP),
@@ -334,6 +417,7 @@ pub fn undock(child: isize, styles: Styles, at: (i32, i32, i32, i32)) {
     let child = hwnd(child);
     // SAFETY: plain window calls on a handle; a window gone makes them fail, which is ignored.
     unsafe {
+        forget(child.0 as isize);
         if !IsWindow(Some(child)).as_bool() {
             return;
         }
@@ -356,6 +440,17 @@ pub fn undock(child: isize, styles: Styles, at: (i32, i32, i32, i32)) {
 /// Puts the docked window at `x, y` (in its parent's client area, physical pixels) at
 /// `width × height`, shown, or hides it.
 pub fn place(child: isize, x: i32, y: i32, width: i32, height: i32, shown: bool) {
+    // Hidden with the keyboard: Arke takes it back (a hidden window gets no keys).
+    if !shown && KEYS_TO.get() == child {
+        KEYS_TO.set(0);
+        // SAFETY: plain window calls on handles.
+        unsafe {
+            let parent = windows::Win32::UI::WindowsAndMessaging::GetParent(hwnd(child));
+            if let Ok(parent) = parent {
+                let _ = SetFocus(Some(parent));
+            }
+        }
+    }
     let flags = SWP_NOACTIVATE
         | if shown {
             SWP_SHOWWINDOW
@@ -382,8 +477,17 @@ pub fn alive(child: isize) -> bool {
     unsafe { IsWindow(Some(hwnd(child))) }.as_bool()
 }
 
+/// The window is no longer docked here: no longer given the keyboard.
+fn forget(child: isize) {
+    DOCKED.with_borrow_mut(|d| d.remove(&child));
+    if KEYS_TO.get() == child {
+        KEYS_TO.set(0);
+    }
+}
+
 /// Asks the docked window to close, as its close button would.
 pub fn close(child: isize) {
+    forget(child);
     // SAFETY: posting a message to a window handle; a window gone makes it fail, ignored.
     let _ = unsafe { PostMessageW(Some(hwnd(child)), WM_CLOSE, WPARAM(0), LPARAM(0)) };
 }
