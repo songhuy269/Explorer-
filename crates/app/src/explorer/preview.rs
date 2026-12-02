@@ -24,6 +24,9 @@
 //!   (Quick Look switches sheets), PowerPoint's embedded thumbnail and every slide's text in the
 //!   pane, slide text cards in Quick Look (page keys turn slides). Parsed by Arke itself; no
 //!   Office or preview handlers.
+//! - CAD, BIM and 3D (`arke_core::models`): STL drawn in 3D; the thumbnails SketchUp, AutoCAD,
+//!   3ds Max and Revit store. Shown as an image, with the file's facts (version, size, counts)
+//!   in the Info list. IFC and Tekla have no picture: their facts are shown as a page.
 //! - Anything else: large icon and details.
 //!
 //! Quick Look is a card over the dimmed window, sized from the window: a title bar (name, details,

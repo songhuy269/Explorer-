@@ -16,6 +16,9 @@ pub struct PhotoInfo {
     pub lens: Option<String>,
     /// "1/125 s · f/1.8 · ISO 100 · 26 mm"
     pub exposure: Option<String>,
+    /// Rows a picture of a model comes with (label, value), already translated:
+    /// the facts [`crate::models`] reads. Empty for photos.
+    pub extra: Vec<(String, String)>,
 }
 
 impl PhotoInfo {
@@ -25,6 +28,7 @@ impl PhotoInfo {
             && self.camera.is_none()
             && self.lens.is_none()
             && self.exposure.is_none()
+            && self.extra.is_empty()
     }
 }
 
@@ -194,6 +198,7 @@ pub fn parse(raw: &[u8]) -> Option<PhotoInfo> {
         camera,
         lens,
         exposure: (!parts.is_empty()).then(|| parts.join(" · ")),
+        extra: Vec::new(),
     };
     (!info.is_empty()).then_some(info)
 }

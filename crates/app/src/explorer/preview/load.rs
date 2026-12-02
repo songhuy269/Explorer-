@@ -401,6 +401,9 @@ pub(super) fn shows_pixel_size(entry: &Entry) -> bool {
     !matches!(file_kind(entry), FileKind::Video | FileKind::Audio)
         && entry.extension() != "svg"
         && arke_core::filetype::design_file(entry.extension()).is_none()
+        // A model's thumbnail or drawing: its facts are shown instead.
+        && arke_core::models::ModelKind::for_extension(&entry.extension().to_ascii_lowercase())
+            .is_none()
 }
 
 /// Media details already read, per file as listed (path, modified, size): moving back to a video
@@ -443,6 +446,129 @@ pub(super) fn media_details_of(
     known.insert(key, read);
     drop(known);
     read
+}
+
+/// Models on a server or a share bigger than this aren't read: IFC is read whole to count its
+/// elements, STL to draw it, and either can be hundreds of MB.
+const REMOTE_MODEL_MAX: u64 = 64 << 20;
+
+/// CAD, BIM and 3D files (`arke_core::models`): the file's picture (a stored thumbnail, a drawn
+/// STL) as an image with the facts in the Info list, or, with no
+/// picture, the facts as a page.
+pub(super) fn load_model(
+    fs: &dyn Fs,
+    path: &Path,
+    entry: &Entry,
+    kind: arke_core::models::ModelKind,
+) -> PreviewData {
+    use arke_core::models::{Label, ModelKind, Picture, Surroundings};
+    let far = arke_core::remote::is_remote(path) || arke_core::fs::is_network_path(path);
+    let streams = matches!(kind, ModelKind::Stl | ModelKind::Ifc);
+    if far && streams && entry.size > REMOTE_MODEL_MAX {
+        return PreviewData::Nothing;
+    }
+    let around = if kind == ModelKind::Tekla {
+        tekla_surroundings(fs, path)
+    } else {
+        Surroundings::default()
+    };
+    let Ok(mut reader) = fs.open(path) else {
+        return PreviewData::Nothing;
+    };
+    let Some(info) = arke_core::models::read(kind, &mut reader, entry.size, IMAGE_SIDE, &around)
+    else {
+        return PreviewData::Nothing;
+    };
+    let facts: Vec<(String, String)> = info
+        .facts
+        .into_iter()
+        .map(|fact| {
+            let label = match fact.label {
+                Label::Key(key) => {
+                    let key = format!("preview.model.{key}");
+                    t!(key.as_str()).into_owned()
+                }
+                Label::Raw(label) => label,
+            };
+            (label, fact.value)
+        })
+        .collect();
+    let picture = info.picture.and_then(|picture| match picture {
+        Picture::Encoded(bytes) => arke_core::thumbs::decode_photo(&bytes, IMAGE_SIDE)
+            .ok()
+            .map(|photo| photo.image),
+        Picture::Rgba {
+            width,
+            height,
+            rgba,
+        } => Some(arke_core::thumbs::Thumbnail {
+            width,
+            height,
+            rgba,
+        }),
+    });
+    let image = picture.and_then(|thumb| {
+        let (width, height) = (thumb.width, thumb.height);
+        crate::media::to_render_image(thumb).map(|image| (image, width, height))
+    });
+    match image {
+        Some((image, width, height)) => PreviewData::Image {
+            image,
+            width,
+            height,
+            info: Some(arke_core::exif::PhotoInfo {
+                extra: facts,
+                ..arke_core::exif::PhotoInfo::default()
+            }),
+        },
+        None if facts.is_empty() => PreviewData::Nothing,
+        None => markdown_preview(&facts_page(&arke_core::format::type_label(entry), &facts)),
+    }
+}
+
+/// A Tekla model's folder name and the files in its `drawings` folder.
+fn tekla_surroundings(fs: &dyn Fs, path: &Path) -> arke_core::models::Surroundings {
+    /// Drawings listed at most (large projects have thousands).
+    const MAX_DRAWINGS: usize = 50_000;
+    let folder = path.parent();
+    let drawings = folder
+        .and_then(|dir| fs.read_dir(&dir.join("drawings")).ok())
+        .map_or_default(|list| {
+            list.filter_map(Result::ok)
+                .filter(|e| !e.is_dir_like())
+                .take(MAX_DRAWINGS)
+                .map(|e| e.name.to_string())
+                .collect()
+        });
+    arke_core::models::Surroundings {
+        folder_name: folder
+            .and_then(Path::file_name)
+            .map(|n| n.to_string_lossy().into_owned()),
+        drawings,
+    }
+}
+
+/// The facts of a file with no picture, as Markdown: its kind as the heading, then one line per
+/// fact.
+fn facts_page(title: &str, facts: &[(String, String)]) -> String {
+    let escape = |text: &str| {
+        let mut out = String::with_capacity(text.len());
+        for c in text.chars() {
+            if matches!(
+                c,
+                '\\' | '`' | '*' | '_' | '[' | ']' | '<' | '>' | '#' | '|' | '~'
+            ) {
+                out.push('\\');
+            }
+            out.push(c);
+        }
+        out
+    };
+    let mut page = format!("## {}\n\n", escape(title));
+    for (label, value) in facts {
+        page.push_str(&format!("- **{}:** {}\n", escape(label), escape(value)));
+    }
+    page
 }
 
 /// Read and decode on a background thread.
@@ -503,6 +629,12 @@ pub(super) fn load(
     {
         return arke_core::thumbs::design_thumbnail(fs, path, design, IMAGE_SIDE)
             .map_or(PreviewData::Nothing, picture_data);
+    }
+    // CAD, BIM and 3D: a stored thumbnail or a drawing, and the file's facts.
+    if let Some(model) =
+        arke_core::models::ModelKind::for_extension(&entry.extension().to_ascii_lowercase())
+    {
+        return load_model(fs, path, entry, model);
     }
     match kind {
         FileKind::Image if entry.extension() == "svg" => load_svg(fs, svg, path, size),

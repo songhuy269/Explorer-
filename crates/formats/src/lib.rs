@@ -20,6 +20,7 @@ pub mod design;
 pub mod exif;
 pub mod highlight;
 pub mod markdown;
+pub mod models;
 pub mod office;
 pub mod text;
 pub mod text_lines;

@@ -643,6 +643,13 @@ impl PreviewPane {
                 }
             }
         }
+        // A model's facts (version, size, counts), read with its picture.
+        if let PreviewBody::Image {
+            info: Some(info), ..
+        } = &preview.body
+        {
+            rows.extend(info.extra.iter().cloned());
+        }
         // A video's or audio file's own details (#574), as File Explorer has them.
         if let Some(media) = self.media_shown() {
             if let Some((width, height)) = media.resolution() {

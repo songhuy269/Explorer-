@@ -508,6 +508,15 @@ impl PreviewPane {
                     }
                 }
                 match body {
+                    // A model's first fact (its version, its format) says more than the size
+                    // of its thumbnail.
+                    PreviewBody::Image {
+                        info: Some(info), ..
+                    } if !info.extra.is_empty() => {
+                        if let Some((_, first)) = info.extra.first() {
+                            parts.push(first.clone());
+                        }
+                    }
                     PreviewBody::Image { width, height, .. } if shows_pixel_size(entry) => {
                         parts.push(format!("{width} × {height}"));
                     }
