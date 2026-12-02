@@ -394,6 +394,11 @@ pub(crate) struct SessionTab {
 pub(crate) enum SessionPage {
     Settings,
     Recycle,
+    /// SH: a program docked in the tab (`workspace/browser_page.rs`), opened again on restore.
+    Brave,
+    Claude,
+    Chatgpt,
+    Zalo,
 }
 
 const fn half() -> f32 {
@@ -888,6 +893,8 @@ pub(crate) struct Settings {
     pub(crate) sidebar_follow: bool,
     /// How many folders the sidebar's Recent section lists (one of [`SIDEBAR_RECENT_CHOICES`]).
     pub(crate) sidebar_recent: usize,
+    /// SH: closing a window with more than one tab asks first.
+    pub(crate) confirm_close_tabs: bool,
     /// SH: after files dragged out are dropped in another program (the Brave tab), the tab a
     /// drag rest brought forward stays in front; off, the tab the drag started from comes back.
     pub(crate) drop_out_stays: bool,
@@ -1165,6 +1172,7 @@ impl Default for Settings {
             sidebar_peek: false,
             sidebar_follow: false,
             sidebar_recent: 20,
+            confirm_close_tabs: true,
             drop_out_stays: true,
             collapsed_sections: Vec::new(),
             hidden_sections: Vec::new(),

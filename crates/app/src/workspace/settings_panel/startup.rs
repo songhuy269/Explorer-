@@ -59,6 +59,15 @@ pub(super) fn draw(p: &Page<'_>, _cx: &mut Context<SettingsPanel>) -> Vec<AnyEle
                 ui,
             ),
         ),
+        // SH: closing a window of several tabs asks first; "Last tabs" above brings them back.
+        card(
+            Icon::WindowStart,
+            t!("settings.confirm_close_tabs"),
+            None,
+            switch("confirm-close-tabs", s.confirm_close_tabs, |st| {
+                st.confirm_close_tabs = !st.confirm_close_tabs;
+            }),
+        ),
         card(
             Icon::Power,
             t!("settings.keep_running"),

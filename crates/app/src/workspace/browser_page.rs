@@ -42,20 +42,18 @@ mod dock {
 )]
 mod dock {
     use std::collections::HashSet;
-    use std::path::{Path, PathBuf};
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     pub(crate) enum DockApp {
         Brave,
         Claude,
+        ChatGpt,
+        Zalo,
     }
     impl DockApp {
         pub(crate) const fn own_window(self) -> bool {
             matches!(self, Self::Brave)
         }
-        pub(crate) fn exe(self) -> Option<PathBuf> {
-            None
-        }
-        pub(crate) fn launch(self, _: &Path) -> std::io::Result<()> {
+        pub(crate) fn launch(self) -> std::io::Result<()> {
             Err(std::io::ErrorKind::Unsupported.into())
         }
     }
@@ -93,6 +91,33 @@ pub(super) const fn app_name(app: DockApp) -> &'static str {
     match app {
         DockApp::Brave => "Brave",
         DockApp::Claude => "Claude",
+        DockApp::ChatGpt => "ChatGPT",
+        DockApp::Zalo => "Zalo",
+    }
+}
+
+/// The programs the Apps menu offers (Brave has its own button).
+pub(super) const MENU_APPS: [DockApp; 3] = [DockApp::Claude, DockApp::ChatGpt, DockApp::Zalo];
+
+/// The program a saved tab showed, and back.
+pub(super) const fn session_page(app: DockApp) -> crate::settings::SessionPage {
+    use crate::settings::SessionPage;
+    match app {
+        DockApp::Brave => SessionPage::Brave,
+        DockApp::Claude => SessionPage::Claude,
+        DockApp::ChatGpt => SessionPage::Chatgpt,
+        DockApp::Zalo => SessionPage::Zalo,
+    }
+}
+
+pub(super) const fn app_of_page(page: crate::settings::SessionPage) -> Option<DockApp> {
+    use crate::settings::SessionPage;
+    match page {
+        SessionPage::Brave => Some(DockApp::Brave),
+        SessionPage::Claude => Some(DockApp::Claude),
+        SessionPage::Chatgpt => Some(DockApp::ChatGpt),
+        SessionPage::Zalo => Some(DockApp::Zalo),
+        SessionPage::Settings | SessionPage::Recycle => None,
     }
 }
 
@@ -100,7 +125,7 @@ pub(super) const fn app_name(app: DockApp) -> &'static str {
 pub(super) const fn app_icon(app: DockApp) -> Icon {
     match app {
         DockApp::Brave => Icon::Globe,
-        DockApp::Claude => Icon::Feedback,
+        DockApp::Claude | DockApp::ChatGpt | DockApp::Zalo => Icon::Feedback,
     }
 }
 
@@ -168,6 +193,11 @@ impl Drop for BrowserView {
 }
 
 impl Workspace {
+    /// How many tabs the window has (closing asks first when there are several).
+    pub(crate) fn tab_count(&self) -> usize {
+        self.tabs.len()
+    }
+
     /// Whether the active tab shows a program page.
     pub(super) fn browser_open(&self) -> bool {
         self.pages.browsers.iter().any(|p| self.shows(&p.owner))
@@ -178,12 +208,13 @@ impl Workspace {
         self.open_dock_tab(DockApp::Brave, window, cx);
     }
 
-    /// The Claude button: opens a tab with Claude's window in it, or shows the tab that has it.
-    pub(super) fn open_claude_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.open_dock_tab(DockApp::Claude, window, cx);
-    }
-
-    fn open_dock_tab(&mut self, app: DockApp, window: &mut Window, cx: &mut Context<Self>) {
+    /// Opens `app` in a new tab (the Apps menu, the buttons).
+    pub(super) fn open_dock_tab(
+        &mut self,
+        app: DockApp,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         // Claude has one window: a tab already holding it comes forward.
         if !app.own_window()
             && let Some(owner) = self
@@ -197,11 +228,30 @@ impl Workspace {
             return;
         }
         self.open_page_tab(window, cx);
+        self.show_dock_here(app, window, cx);
+    }
+
+    /// Shows `app` in the active tab, as its page (a restored session's tab).
+    pub(super) fn show_dock_here(
+        &mut self,
+        app: DockApp,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let owner = self.owner_here(true, cx);
         let page = BrowserView::new(owner, app);
         let (state, styles) = (Rc::clone(&page.dock), Rc::clone(&page.styles));
         self.pages.browsers.push(page);
         self.start_dock(app, state, styles, window, cx);
+    }
+
+    /// The program tab `ix` shows, for the session.
+    pub(super) fn tab_dock_app(&self, ix: usize) -> Option<DockApp> {
+        self.pages
+            .browsers
+            .iter()
+            .find(|p| self.tab_of(&p.owner) == Some(ix))
+            .map(|p| p.app)
     }
 
     /// Before each frame: pages not shown hide their window; a window the user closed from
@@ -256,22 +306,13 @@ impl Workspace {
             state.set(Dock::Failed);
             return;
         };
-        // Claude's window, on show or hidden in the notification area, is taken as it is,
-        // wherever Claude was installed.
+        // The program's window on show is taken as it is, wherever it was installed.
         if !app.own_window()
             && let Some(found) = dock::main_window(app)
         {
             take(found, parent, &state, &styles);
             return;
         }
-        let Some(exe) = app.exe() else {
-            state.set(if app.own_window() {
-                Dock::NotInstalled
-            } else {
-                Dock::NotRunning
-            });
-            return;
-        };
         // The windows open now, and those other tabs hold: the new one is none of them.
         let mut before: HashSet<isize> = dock::app_windows(app);
         before.extend(
@@ -284,12 +325,22 @@ impl Workspace {
                 }),
         );
         dock::watch(app, before.clone());
-        if app.launch(&exe).is_err() {
-            dock::unwatch();
-            state.set(Dock::Failed);
-            return;
-        }
         cx.spawn(async move |this, cx| {
+            // Started off the UI thread: finding it in the Start menu takes a moment.
+            let launched = cx
+                .background_executor()
+                .spawn(async move { app.launch() })
+                .await;
+            if launched.is_err() {
+                dock::unwatch();
+                state.set(if app.own_window() {
+                    Dock::NotInstalled
+                } else {
+                    Dock::NotRunning
+                });
+                let _ = this.update(cx, |_, cx| cx.notify());
+                return;
+            }
             let tries = FIND_FOR.as_millis() / FIND_EVERY.as_millis();
             for _ in 0..tries {
                 cx.background_executor().timer(FIND_EVERY).await;
@@ -461,11 +512,12 @@ fn message(text: String, button: Option<String>, cx: &mut Context<Workspace>) ->
         .into_any_element()
 }
 
-/// A button beside "New tab" that opens `app` in a tab (its look; the caller adds the click).
-pub(super) fn dock_button(id: &'static str, app: DockApp) -> gpui::Stateful<gpui::Div> {
-    let tip = match app {
-        DockApp::Brave => t!("browser.new_tab"),
-        DockApp::Claude => t!("browser.new_claude_tab"),
+/// A button beside "New tab" (its look; the caller adds the click): Brave's opens Brave in a
+/// tab; the Apps button opens a menu of the other programs ([`MENU_APPS`]).
+pub(super) fn dock_button(id: &'static str, app: Option<DockApp>) -> gpui::Stateful<gpui::Div> {
+    let (tip, icon) = match app {
+        Some(app) => (t!("browser.new_tab", app = app_name(app)), app_icon(app)),
+        None => (t!("browser.apps"), Icon::Feedback),
     };
     div()
         .id(id)
@@ -480,10 +532,26 @@ pub(super) fn dock_button(id: &'static str, app: DockApp) -> gpui::Stateful<gpui
         .hover(|s| s.bg(theme::wash_strong()))
         .child(
             svg()
-                .path(app_icon(app).path())
+                .path(icon.path())
                 .size(theme::icon())
                 .text_color(theme::text_muted()),
         )
+}
+
+impl Workspace {
+    /// The Apps button: a menu of the programs that open in a tab, at the pointer.
+    pub(super) fn open_apps_menu(&mut self, at: gpui::Point<gpui::Pixels>, cx: &mut Context<Self>) {
+        let items = MENU_APPS
+            .iter()
+            .map(|&app| {
+                (
+                    gpui::SharedString::from(app_name(app)),
+                    super::sidebar::SidebarAction::OpenApp(app),
+                )
+            })
+            .collect();
+        self.open_sidebar_menu(at, items, cx);
+    }
 }
 
 #[cfg(test)]

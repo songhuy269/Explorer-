@@ -4,8 +4,9 @@
 //! own window in (`SetParent`).
 //!
 //! - Brave: a new window is opened for the tab, and closes with it.
-//! - Claude: its one main window is taken in (opened first if Claude isn't showing one), and
-//!   given back as a normal window when the tab closes; Claude keeps running.
+//! - Claude, ChatGPT, Zalo: the program's one main window is taken in (the program is opened
+//!   first if it isn't showing one, through its Start menu entry, so Microsoft Store copies open
+//!   too), and given back as a normal window when the tab closes; the program keeps running.
 //!
 //! A new window is caught as Windows shows it (a WinEvent hook on the UI thread) and hidden at
 //! once, so it doesn't flash on the desktop before it moves into the tab.
@@ -51,6 +52,10 @@ pub enum DockApp {
     Brave,
     /// The Claude desktop app: its main window.
     Claude,
+    /// The ChatGPT desktop app: its main window.
+    ChatGpt,
+    /// Zalo PC: its main window.
+    Zalo,
 }
 
 impl DockApp {
@@ -59,6 +64,18 @@ impl DockApp {
         match self {
             Self::Brave => "brave.exe",
             Self::Claude => "claude.exe",
+            Self::ChatGpt => "chatgpt.exe",
+            Self::Zalo => "zalo.exe",
+        }
+    }
+
+    /// Its name in the Start menu, to open it from there (`Get-StartApps`).
+    const fn start_name(self) -> &'static str {
+        match self {
+            Self::Brave => "Brave",
+            Self::Claude => "Claude",
+            Self::ChatGpt => "ChatGPT",
+            Self::Zalo => "Zalo",
         }
     }
 
@@ -68,8 +85,9 @@ impl DockApp {
         matches!(self, Self::Brave)
     }
 
-    /// Where the program is installed, if it is.
+    /// Where the program is installed, when it is a plain install SH can start directly.
     pub fn exe(self) -> Option<PathBuf> {
+        let local = || std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
         match self {
             Self::Brave => {
                 const TAIL: &str = r"BraveSoftware\Brave-Browser\Application\brave.exe";
@@ -86,7 +104,7 @@ impl DockApp {
             }
             Self::Claude => {
                 // Installed per user: the launcher at the top, the app in `app-<version>`.
-                let root = PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join("AnthropicClaude");
+                let root = local()?.join("AnthropicClaude");
                 let top = root.join("claude.exe");
                 if top.is_file() {
                     return Some(top);
@@ -100,17 +118,47 @@ impl DockApp {
                 versions.sort();
                 versions.pop()
             }
+            Self::Zalo => {
+                let path = local()?.join(r"Programs\Zalo\Zalo.exe");
+                path.is_file().then_some(path)
+            }
+            // The Microsoft Store's: started through the Start menu.
+            Self::ChatGpt => None,
         }
     }
 
-    /// Starts it: Brave opens a new window; Claude shows its window (starting if it isn't
-    /// running).
-    pub fn launch(self, exe: &std::path::Path) -> std::io::Result<()> {
-        let mut command = std::process::Command::new(exe);
-        if self == Self::Brave {
-            command.arg("--new-window");
+    /// Starts it: Brave opens a new window; the others show their window (starting if they
+    /// aren't running), from their exe or else their Start menu entry. Blocking (the Start menu
+    /// is asked through PowerShell, about a second): call it off the UI thread.
+    pub fn launch(self) -> std::io::Result<()> {
+        use std::os::windows::process::CommandExt as _;
+        /// `CREATE_NO_WINDOW`: no console flashes for PowerShell.
+        const NO_WINDOW: u32 = 0x0800_0000;
+        if let Some(exe) = self.exe() {
+            let mut command = std::process::Command::new(exe);
+            if self == Self::Brave {
+                command.arg("--new-window");
+            }
+            return command.spawn().map(drop);
         }
-        command.spawn().map(drop)
+        // The app's ID in the Start menu (a Store app's AUMID, or a desktop app's own), opened
+        // through the shell as the Start menu opens it.
+        let script = format!(
+            "(Get-StartApps | Where-Object {{ $_.Name -eq '{}' }} | Select-Object -First 1).AppID",
+            self.start_name()
+        );
+        let out = std::process::Command::new("powershell.exe")
+            .args(["-NoProfile", "-NonInteractive", "-Command", &script])
+            .creation_flags(NO_WINDOW)
+            .output()?;
+        let id = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        if id.is_empty() {
+            return Err(std::io::ErrorKind::NotFound.into());
+        }
+        std::process::Command::new("explorer.exe")
+            .arg(format!(r"shell:AppsFolder\{id}"))
+            .spawn()
+            .map(drop)
     }
 }
 
@@ -155,7 +203,8 @@ fn is_main_window(hwnd: HWND, app: DockApp) -> bool {
         .ok()
         .and_then(|len| class.get(..len))
         .is_some_and(|name| String::from_utf16_lossy(name) == CHROME_CLASS);
-    if !chromium {
+    // Brave's browser windows are Chromium's; the other programs are matched by process alone.
+    if app == DockApp::Brave && !chromium {
         return false;
     }
     // SAFETY: plain queries on a window handle.
@@ -192,16 +241,18 @@ pub fn app_windows(app: DockApp) -> HashSet<isize> {
     state.1
 }
 
-/// `app`'s main window, on show or hidden (Claude hides in the notification area): the
-/// biggest of its titled main windows. Found whatever folder the program was installed in.
+/// `app`'s main window on show: the biggest of its visible, titled main windows (programs keep
+/// hidden helper windows with titles too, which showed as an empty tab). Found whatever folder
+/// the program was installed in.
 pub fn main_window(app: DockApp) -> Option<isize> {
     unsafe extern "system" fn each(hwnd: HWND, lparam: LPARAM) -> BOOL {
         // SAFETY: lparam is the &mut (DockApp, Vec) passed below, valid until EnumWindows
         // returns.
         let (app, found) = unsafe { &mut *(lparam.0 as *mut (DockApp, Vec<(i64, isize)>)) };
         // SAFETY: plain queries on a window handle from EnumWindows.
-        let titled = unsafe { GetWindowTextLengthW(hwnd) } > 0;
-        if titled && is_main_window(hwnd, *app) {
+        let shown =
+            unsafe { IsWindowVisible(hwnd) }.as_bool() && unsafe { GetWindowTextLengthW(hwnd) } > 0;
+        if shown && is_main_window(hwnd, *app) {
             let mut rect = RECT::default();
             // SAFETY: a plain query with a valid out pointer.
             let area = if unsafe { GetWindowRect(hwnd, &raw mut rect) }.is_ok() {

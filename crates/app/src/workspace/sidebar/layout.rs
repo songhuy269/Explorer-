@@ -356,7 +356,7 @@ impl Sidebar {
                     .child(
                         crate::workspace::browser_page::dock_button(
                             "new-brave",
-                            crate::workspace::browser_page::DockApp::Brave,
+                            Some(crate::workspace::browser_page::DockApp::Brave),
                         )
                         .on_click(self.on_window(
                             |this, _: &gpui::ClickEvent, window, cx| {
@@ -364,17 +364,13 @@ impl Sidebar {
                             },
                         )),
                     )
-                    // Claude's window in a tab.
+                    // Claude, ChatGPT or Zalo in a tab, from a menu.
                     .child(
-                        crate::workspace::browser_page::dock_button(
-                            "new-claude",
-                            crate::workspace::browser_page::DockApp::Claude,
-                        )
-                        .on_click(self.on_window(
-                            |this, _: &gpui::ClickEvent, window, cx| {
-                                this.open_claude_tab(window, cx);
-                            },
-                        )),
+                        crate::workspace::browser_page::dock_button("new-apps", None).on_click(
+                            self.on_window(|this, e: &gpui::ClickEvent, _, cx| {
+                                this.open_apps_menu(e.position(), cx);
+                            }),
+                        ),
                     )
                     .child(Workspace::workspaces_button(self.workspace.clone()))
                     .child(tab_layout_button(false)),

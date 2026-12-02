@@ -382,7 +382,7 @@ fn open_workspace_window(
             if let Some(hwnd) = crate::shell::window_ref(window) {
                 platform::sys::label_app_window(hwnd);
             }
-            cx.new(|cx| {
+            let workspace = cx.new(|cx| {
                 let mut workspace = Workspace::new(
                     services,
                     start.path,
@@ -398,7 +398,9 @@ fn open_workspace_window(
                     workspace.time_from_request(received);
                 }
                 workspace
-            })
+            });
+            confirm_close(&workspace, window, cx);
+            workspace
         },
     );
     match opened {
@@ -408,6 +410,54 @@ fn open_workspace_window(
             None
         }
     }
+}
+
+/// SH: closing a window of several tabs (its close button, Alt+F4) asks first, when Settings
+/// say so. The answer closes it or leaves it as it was.
+fn confirm_close(workspace: &gpui::Entity<Workspace>, window: &mut gpui::Window, cx: &mut App) {
+    use std::cell::Cell;
+    use std::rc::Rc;
+    let workspace = workspace.downgrade();
+    let (asking, confirmed) = (Rc::new(Cell::new(false)), Rc::new(Cell::new(false)));
+    window.on_window_should_close(cx, move |window, cx| {
+        if confirmed.get() {
+            return true;
+        }
+        let ask = settings::SettingsStore::global(cx)
+            .read(cx)
+            .settings
+            .confirm_close_tabs;
+        let tabs = workspace.upgrade().map_or(0, |w| w.read(cx).tab_count());
+        if !ask || tabs < 2 {
+            return true;
+        }
+        if asking.replace(true) {
+            return false;
+        }
+        let question = rust_i18n::t!("close_tabs.question", count = tabs).into_owned();
+        let detail = rust_i18n::t!("close_tabs.detail").into_owned();
+        let close = rust_i18n::t!("close_tabs.close").into_owned();
+        let cancel = rust_i18n::t!("close_tabs.cancel").into_owned();
+        let answer = window.prompt(
+            gpui::PromptLevel::Warning,
+            &question,
+            Some(&detail),
+            &[close.as_str(), cancel.as_str()],
+            cx,
+        );
+        let (asking, confirmed) = (Rc::clone(&asking), Rc::clone(&confirmed));
+        window
+            .spawn(cx, async move |cx| {
+                let closing = answer.await == Ok(0);
+                asking.set(false);
+                if closing {
+                    confirmed.set(true);
+                    let _ = cx.update(|window, _| window.remove_window());
+                }
+            })
+            .detach();
+        false
+    });
 }
 
 #[cfg(test)]

@@ -300,6 +300,8 @@ impl Workspace {
         let page = match self.tab_page(ix) {
             Some(crate::settings::SessionPage::Settings) => Some(ClosedPage::Settings),
             Some(crate::settings::SessionPage::Recycle) => Some(ClosedPage::Recycle),
+            // A program's tab comes back (Ctrl+Shift+T) as its folder.
+            Some(_) => None,
             None => self.tab_has_home(ix).then_some(ClosedPage::Home),
         };
         if self.closed.len() >= CLOSED_TABS_MAX {

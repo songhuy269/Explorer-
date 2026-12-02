@@ -63,6 +63,8 @@ pub(super) use tree::place_default_name;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum SidebarAction {
+    /// SH: open a program (Claude, ChatGPT, Zalo) in a tab (the Apps menu).
+    OpenApp(super::browser_page::DockApp),
     OpenInNewTab(PathBuf),
     TogglePin(PathBuf),
     /// Move a tile down to the pinned list.

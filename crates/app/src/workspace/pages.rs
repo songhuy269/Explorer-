@@ -55,8 +55,8 @@ pub(super) enum PageKind {
     Recycle,
     Home,
     WhatsNew,
-    Browser,
-    Claude,
+    /// A program docked in the tab (`browser_page.rs`).
+    Dock(super::browser_page::DockApp),
 }
 
 impl PageKind {
@@ -66,8 +66,7 @@ impl PageKind {
             Self::Recycle => rust_i18n::t!("recycle.title"),
             Self::Home => rust_i18n::t!("home.title"),
             Self::WhatsNew => rust_i18n::t!("whats_new.title"),
-            Self::Browser => "Brave".into(),
-            Self::Claude => "Claude".into(),
+            Self::Dock(app) => super::browser_page::app_name(app).into(),
         };
         title.into_owned()
     }
@@ -78,8 +77,7 @@ impl PageKind {
             Self::Recycle => Icon::Trash,
             Self::Home => Icon::KfHome,
             Self::WhatsNew => Icon::Bolt,
-            Self::Browser => super::browser_page::app_icon(super::browser_page::DockApp::Brave),
-            Self::Claude => super::browser_page::app_icon(super::browser_page::DockApp::Claude),
+            Self::Dock(app) => super::browser_page::app_icon(app),
         }
     }
 }
@@ -101,10 +99,7 @@ impl Pages {
             return Some(PageKind::WhatsNew);
         }
         if let Some(page) = self.browsers.iter().find(|p| owns(&p.owner)) {
-            return Some(match page.app {
-                super::browser_page::DockApp::Brave => PageKind::Browser,
-                super::browser_page::DockApp::Claude => PageKind::Claude,
-            });
+            return Some(PageKind::Dock(page.app));
         }
         None
     }
@@ -441,7 +436,7 @@ impl Workspace {
         let existing = match kind {
             PageKind::Settings => self.pages.settings.as_ref().map(|p| &p.owner),
             PageKind::Recycle => self.pages.recycle.as_ref().map(|p| &p.owner),
-            PageKind::Home | PageKind::WhatsNew | PageKind::Browser | PageKind::Claude => None,
+            PageKind::Home | PageKind::WhatsNew | PageKind::Dock(_) => None,
         };
         if let Some(ix) = existing.and_then(|owner| self.tab_of(owner)) {
             self.flash_tab(ix, cx);
@@ -454,7 +449,7 @@ impl Workspace {
             PageKind::Home => self.open_home_fresh(true, true, window, cx),
             PageKind::Settings => self.open_settings(&super::OpenSettings, window, cx),
             PageKind::Recycle => self.open_recycle(true, window, cx),
-            PageKind::WhatsNew | PageKind::Browser | PageKind::Claude => return,
+            PageKind::WhatsNew | PageKind::Dock(_) => return,
         }
         // The page took the tab it opened as the active one: the tab that was shown comes back.
         if let Some(ix) = self.tabs.iter().position(|t| t.id == back) {

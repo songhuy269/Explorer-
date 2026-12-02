@@ -39,7 +39,7 @@ impl Workspace {
         } else if self.pages.recycle.as_ref().is_some_and(|p| here(&p.owner)) {
             Some(SessionPage::Recycle)
         } else {
-            None
+            self.tab_dock_app(ix).map(super::browser_page::session_page)
         }
     }
 
