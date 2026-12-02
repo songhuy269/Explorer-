@@ -174,6 +174,20 @@ impl Sidebar {
             self.drop_in(SidebarSection::Favorites, &mut items, start);
         }
         let pins_end = items.len();
+        // SH: the Recycle Bin always has a row: in the favorites' list when that shows it, else
+        // a row of its own here (Favorites hidden or folded, or the Bin taken off the list).
+        let bin_in_favorites = {
+            let settings = &SettingsStore::global(cx).read(cx).settings;
+            settings.recycle_pinned
+                && !settings.is_hidden(SidebarSection::Favorites)
+                && !settings.is_collapsed(SidebarSection::Favorites)
+        };
+        if !bin_in_favorites {
+            if !items.is_empty() {
+                items.push(section_rule("recycle-own"));
+            }
+            items.push(self.render_recycle_row(cx));
+        }
         // The folders opened last, under the favorites.
         self.render_recent(&mut items, cx);
         // After the favorites are drawn: whether the current folder is one of them is known.

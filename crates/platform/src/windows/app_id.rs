@@ -42,8 +42,12 @@ use crate::types::WindowRef;
 /// The installed copy's ID (the installer's shortcuts carry it too, `installer/arke.iss`).
 pub const INSTALLED: &str = "Koimsurai.Arke";
 
-/// What a relaunch shows: Arke's name.
-const DISPLAY_NAME: &str = "Arke";
+/// What a relaunch shows (the taskbar button's menu): the name SH goes by.
+const DISPLAY_NAME: &str = "SH";
+
+/// SH's ID for every copy that isn't the installer's: each build is a new exe (`SH_v7.exe`), and
+/// one ID for all of them keeps the taskbar button, its pin and its jump list across updates.
+pub const SH: &str = "SH.Explorer";
 
 /// The window properties Arke sets, the ID first.
 const KEYS: [PROPERTYKEY; 4] = [
@@ -62,11 +66,9 @@ pub fn for_exe(exe: &Path, installed: bool) -> String {
     if installed {
         return INSTALLED.to_owned();
     }
-    let path = exe.to_string_lossy().to_lowercase();
-    format!(
-        "{INSTALLED}.{:016x}",
-        arke_core::hash::fnv1a(path.as_bytes())
-    )
+    // SH: one ID whatever the exe is called or wherever it is (see [`SH`]).
+    let _ = exe;
+    SH.to_owned()
 }
 
 /// What a pinned window starts: the exe alone, quoted.
@@ -558,19 +560,14 @@ mod tests {
     }
 
     #[test]
-    fn another_copy_has_an_id_of_its_own_from_its_path() {
-        let portable = for_exe(Path::new(r"D:\Tools\Arke\arke.exe"), false);
-        assert!(portable.starts_with("Koimsurai.Arke."), "{portable}");
+    fn every_sh_build_shares_one_id() {
+        let portable = for_exe(Path::new(r"D:\Tools\SH\SH_v6.exe"), false);
+        assert_eq!(portable, SH);
         assert_ne!(portable, INSTALLED);
         assert_eq!(
             portable,
-            for_exe(Path::new(r"d:\tools\ARKE\Arke.exe"), false),
-            "the same exe however it is spelled"
-        );
-        assert_ne!(
-            portable,
-            for_exe(Path::new(r"D:\Build\target\debug\arke.exe"), false),
-            "a build elsewhere is another copy"
+            for_exe(Path::new(r"C:\Users\me\Downloads\SH_v7.exe"), false),
+            "a new build keeps the taskbar button"
         );
         // Windows takes at most 128 characters, without spaces.
         assert!(portable.len() <= 128 && !portable.contains(' '));

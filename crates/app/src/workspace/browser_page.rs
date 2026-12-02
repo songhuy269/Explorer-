@@ -31,7 +31,8 @@ const FIND_EVERY: Duration = Duration::from_millis(40);
 #[cfg(windows)]
 mod dock {
     pub(crate) use arke_platform::windows::brave_dock::{
-        DockApp, Styles, alive, app_windows, close, dock, new_window, place, undock, unwatch, watch,
+        DockApp, Styles, alive, app_windows, close, dock, main_window, new_window, place, undock,
+        unwatch, watch,
     };
 }
 #[cfg(not(windows))]
@@ -66,6 +67,9 @@ mod dock {
     pub(super) fn watch(_: DockApp, _: HashSet<isize>) {}
     pub(super) fn unwatch() {}
     pub(super) fn new_window(_: DockApp, _: &HashSet<isize>) -> Option<isize> {
+        None
+    }
+    pub(super) fn main_window(_: DockApp) -> Option<isize> {
         None
     }
     pub(super) fn dock(_: isize, _: isize) -> Option<Styles> {
@@ -109,6 +113,9 @@ enum Dock {
     Docked(isize),
     /// The program isn't installed where it installs itself.
     NotInstalled,
+    /// Claude isn't running and wasn't found where it installs itself (the Microsoft Store's
+    /// copy can't be started from its folder): the user opens it, then tries again.
+    NotRunning,
     /// Its window didn't show up, or couldn't be taken in.
     Failed,
     /// The user closed it from inside.
@@ -126,8 +133,6 @@ pub(super) struct BrowserView {
     styles: Rc<Cell<Option<dock::Styles>>>,
     /// Whether the window was last shown, so a hidden page hides it once, not every frame.
     shown: Rc<Cell<bool>>,
-    /// Its last place (x, y, width, height in physical pixels), so it moves only when that changes.
-    placed: Rc<Cell<Option<(i32, i32, i32, i32)>>>,
 }
 
 impl BrowserView {
@@ -138,7 +143,6 @@ impl BrowserView {
             dock: Rc::new(Cell::new(Dock::Opening)),
             styles: Rc::new(Cell::new(None)),
             shown: Rc::new(Cell::new(false)),
-            placed: Rc::new(Cell::new(None)),
         }
     }
 
@@ -147,7 +151,6 @@ impl BrowserView {
             && self.shown.replace(false)
         {
             dock::place(window, 0, 0, 1, 1, false);
-            self.placed.set(None);
         }
     }
 }
@@ -248,22 +251,27 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         cx.notify();
-        let Some(exe) = app.exe() else {
-            state.set(Dock::NotInstalled);
-            return;
-        };
         let Some(parent) = crate::shell::window_ref(window).map(crate::shell::WindowRef::raw)
         else {
             state.set(Dock::Failed);
             return;
         };
-        // Claude's window already on show is taken as it is.
+        // Claude's window, on show or hidden in the notification area, is taken as it is,
+        // wherever Claude was installed.
         if !app.own_window()
-            && let Some(found) = dock::app_windows(app).into_iter().next()
+            && let Some(found) = dock::main_window(app)
         {
             take(found, parent, &state, &styles);
             return;
         }
+        let Some(exe) = app.exe() else {
+            state.set(if app.own_window() {
+                Dock::NotInstalled
+            } else {
+                Dock::NotRunning
+            });
+            return;
+        };
         // The windows open now, and those other tabs hold: the new one is none of them.
         let mut before: HashSet<isize> = dock::app_windows(app);
         before.extend(
@@ -339,8 +347,9 @@ impl Workspace {
         let body: AnyElement = match page.dock.get() {
             Dock::Docked(handle) => {
                 let shown = Rc::clone(&page.shown);
-                let placed = Rc::clone(&page.placed);
-                // Hands the paper's place to the docked window, in the window's physical pixels.
+                // Hands the paper's place to the docked window, in the window's physical pixels,
+                // on every frame: it may have been moved (its own maximize button, a drag of its
+                // title area), and the platform side leaves one already there alone.
                 canvas(
                     move |bounds, window, _| {
                         let scale = window.scale_factor();
@@ -351,11 +360,8 @@ impl Workspace {
                             px(bounds.size.width),
                             px(bounds.size.height),
                         );
-                        if placed.get() != Some(at) || !shown.get() {
-                            dock::place(handle, at.0, at.1, at.2, at.3, true);
-                            placed.set(Some(at));
-                            shown.set(true);
-                        }
+                        dock::place(handle, at.0, at.1, at.2, at.3, true);
+                        shown.set(true);
                     },
                     |_, (), _, _| {},
                 )
@@ -366,6 +372,11 @@ impl Workspace {
             Dock::NotInstalled => {
                 message(t!("browser.no_brave", app = name).into_owned(), None, cx)
             }
+            Dock::NotRunning => message(
+                t!("browser.start_first", app = name).into_owned(),
+                Some(t!("browser.try_again").into_owned()),
+                cx,
+            ),
             Dock::Failed => message(
                 t!("browser.failed", app = name).into_owned(),
                 Some(t!("browser.try_again").into_owned()),

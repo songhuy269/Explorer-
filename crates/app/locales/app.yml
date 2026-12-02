@@ -11924,3 +11924,11 @@ browser.new_claude_tab:
   es: "Nueva pestaña de Claude"
   pt-BR: "Nova aba do Claude"
   ja: "新しい Claude タブ"
+browser.start_first:
+  en: "%{app} isn't running. Open %{app}, then press Try again."
+  zh-TW: "%{app} 未在執行。請開啟 %{app}，再按「再試一次」。"
+  zh-CN: "%{app} 未运行。请打开 %{app}，再点“重试”。"
+  de: "%{app} läuft nicht. Öffnen Sie %{app} und klicken Sie dann auf „Erneut versuchen“."
+  es: "%{app} no se está ejecutando. Abra %{app} y pulse Reintentar."
+  pt-BR: "O %{app} não está em execução. Abra o %{app} e clique em Tentar novamente."
+  ja: "%{app} が実行されていません。%{app} を開いてから「再試行」を押してください。"

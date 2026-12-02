@@ -525,7 +525,7 @@ impl Sidebar {
             .into_any_element()
     }
 
-    fn render_recycle_row(&self, _cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn render_recycle_row(&self, _cx: &mut Context<Self>) -> AnyElement {
         let open = self.props.recycle_open;
         let menu = vec![
             (

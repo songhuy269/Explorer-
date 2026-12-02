@@ -444,10 +444,18 @@ pub(crate) fn replace_other_copy(exe: &Path, timeout: Duration) -> bool {
                 let _ = tx.send(false);
                 return;
             };
+            // Only an older build is replaced: a pin or shortcut of an old exe started while a
+            // newer one runs hands over to it as usual.
+            let modified = |p: &Path| std::fs::metadata(p).and_then(|m| m.modified()).ok();
             let other = server_pid(&pipe)
                 .and_then(process_exe)
                 .filter(|server| !same_file(server, &exe))
-                .is_some();
+                .is_some_and(|server| match (modified(&exe), modified(&server)) {
+                    (Some(mine), Some(theirs)) => mine >= theirs,
+                    // The resident exe is gone (deleted after an update): this one replaces it.
+                    (Some(_), None) => true,
+                    _ => false,
+                });
             if other {
                 let _ = talk(&pipe, &encode(&Request::Quit));
             }
