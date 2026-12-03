@@ -14,7 +14,7 @@ use std::collections::HashSet;
 use std::rc::Rc;
 use std::time::Duration;
 
-use gpui::{AnyElement, ClickEvent, Context, Window, canvas, div, prelude::*, svg};
+use gpui::{AnyElement, App, ClickEvent, Context, Window, canvas, div, prelude::*, svg};
 use rust_i18n::t;
 
 use super::Workspace;
@@ -31,8 +31,8 @@ const FIND_EVERY: Duration = Duration::from_millis(40);
 #[cfg(windows)]
 mod dock {
     pub(crate) use arke_platform::windows::brave_dock::{
-        DockApp, Styles, alive, app_windows, close, dock, main_window, new_window, place, undock,
-        unwatch, watch,
+        DockApp, Styles, alive, app_windows, close, dock, main_window, new_window,
+        open_admin_powershell, place, undock, unwatch, watch,
     };
 }
 #[cfg(not(windows))]
@@ -48,14 +48,18 @@ mod dock {
         Claude,
         ChatGpt,
         Zalo,
+        PowerShell,
     }
     impl DockApp {
         pub(crate) const fn own_window(self) -> bool {
-            matches!(self, Self::Brave)
+            matches!(self, Self::Brave | Self::PowerShell)
         }
-        pub(crate) fn launch(self) -> std::io::Result<()> {
+        pub(crate) fn launch(self, _: Option<&std::path::Path>) -> std::io::Result<()> {
             Err(std::io::ErrorKind::Unsupported.into())
         }
+    }
+    pub(super) fn open_admin_powershell(_: Option<&std::path::Path>) -> std::io::Result<()> {
+        Err(std::io::ErrorKind::Unsupported.into())
     }
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     pub(crate) struct Styles;
@@ -93,11 +97,17 @@ pub(super) const fn app_name(app: DockApp) -> &'static str {
         DockApp::Claude => "Claude",
         DockApp::ChatGpt => "ChatGPT",
         DockApp::Zalo => "Zalo",
+        DockApp::PowerShell => "PowerShell",
     }
 }
 
 /// The programs the Apps menu offers (Brave has its own button).
-pub(super) const MENU_APPS: [DockApp; 3] = [DockApp::Claude, DockApp::ChatGpt, DockApp::Zalo];
+pub(super) const MENU_APPS: [DockApp; 4] = [
+    DockApp::Claude,
+    DockApp::ChatGpt,
+    DockApp::Zalo,
+    DockApp::PowerShell,
+];
 
 /// The program a saved tab showed, and back.
 pub(super) const fn session_page(app: DockApp) -> crate::settings::SessionPage {
@@ -107,6 +117,7 @@ pub(super) const fn session_page(app: DockApp) -> crate::settings::SessionPage {
         DockApp::Claude => SessionPage::Claude,
         DockApp::ChatGpt => SessionPage::Chatgpt,
         DockApp::Zalo => SessionPage::Zalo,
+        DockApp::PowerShell => SessionPage::Powershell,
     }
 }
 
@@ -117,6 +128,7 @@ pub(super) const fn app_of_page(page: crate::settings::SessionPage) -> Option<Do
         SessionPage::Claude => Some(DockApp::Claude),
         SessionPage::Chatgpt => Some(DockApp::ChatGpt),
         SessionPage::Zalo => Some(DockApp::Zalo),
+        SessionPage::Powershell => Some(DockApp::PowerShell),
         SessionPage::Settings | SessionPage::Recycle => None,
     }
 }
@@ -126,6 +138,7 @@ pub(super) const fn app_icon(app: DockApp) -> Icon {
     match app {
         DockApp::Brave => Icon::Globe,
         DockApp::Claude | DockApp::ChatGpt | DockApp::Zalo => Icon::Feedback,
+        DockApp::PowerShell => Icon::Terminal,
     }
 }
 
@@ -153,6 +166,8 @@ pub(super) struct BrowserView {
     pub(super) owner: super::pages::Owner,
     /// The program in it.
     pub(super) app: DockApp,
+    /// The folder PowerShell starts in.
+    dir: Option<std::path::PathBuf>,
     dock: Rc<Cell<Dock>>,
     /// The window's styles from before it was docked, to give it back as it was (Claude).
     styles: Rc<Cell<Option<dock::Styles>>>,
@@ -165,6 +180,7 @@ impl BrowserView {
         Self {
             owner,
             app,
+            dir: None,
             dock: Rc::new(Cell::new(Dock::Opening)),
             styles: Rc::new(Cell::new(None)),
             shown: Rc::new(Cell::new(false)),
@@ -227,8 +243,32 @@ impl Workspace {
         {
             return;
         }
+        let dir = self.active_folder(cx);
         self.open_page_tab(window, cx);
-        self.show_dock_here(app, window, cx);
+        self.show_dock_in(app, dir, window, cx);
+    }
+
+    /// The folder the active tab shows, if it is one on this computer (PowerShell starts there).
+    fn active_folder(&self, cx: &App) -> Option<std::path::PathBuf> {
+        let path = self
+            .active_view()
+            .read(cx)
+            .display_path()
+            .map(std::path::PathBuf::from)?;
+        path.is_dir().then_some(path)
+    }
+
+    /// The Apps menu's "PowerShell (Admin)": a window of its own, as administrator, in the
+    /// active tab's folder (Windows keeps an elevated window from being taken into SH).
+    pub(super) fn open_admin_powershell(&mut self, cx: &mut Context<Self>) {
+        let dir = self.active_folder(cx);
+        cx.background_executor()
+            .spawn(async move {
+                if let Err(err) = dock::open_admin_powershell(dir.as_deref()) {
+                    log::info!("PowerShell as administrator didn't start: {err}");
+                }
+            })
+            .detach();
     }
 
     /// Shows `app` in the active tab, as its page (a restored session's tab).
@@ -238,11 +278,25 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let dir = self.active_folder(cx);
+        self.show_dock_in(app, dir, window, cx);
+    }
+
+    /// Shows `app` in the active tab; PowerShell starts in `dir`.
+    fn show_dock_in(
+        &mut self,
+        app: DockApp,
+        dir: Option<std::path::PathBuf>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let owner = self.owner_here(true, cx);
-        let page = BrowserView::new(owner, app);
+        let mut page = BrowserView::new(owner, app);
+        page.dir = dir;
         let (state, styles) = (Rc::clone(&page.dock), Rc::clone(&page.styles));
+        let dir = page.dir.clone();
         self.pages.browsers.push(page);
-        self.start_dock(app, state, styles, window, cx);
+        self.start_dock(app, dir, state, styles, window, cx);
     }
 
     /// The program tab `ix` shows, for the session.
@@ -254,9 +308,17 @@ impl Workspace {
             .map(|p| p.app)
     }
 
-    /// Before each frame: pages not shown hide their window; a window the user closed from
-    /// inside leaves its page saying so.
+    /// Whether something SH draws over the tab's content is open: the Ctrl+T palette (the "+"
+    /// button), a dialog, the Workspaces panel. The docked window, which sits above SH's own,
+    /// steps aside while it is, or it would hide it.
+    fn overlay_open(&self) -> bool {
+        self.palette.open.is_some() || self.dialogs.any_open() || self.saved.panel().is_some()
+    }
+
+    /// Before each frame: pages not shown, or under an overlay ([`Self::overlay_open`]), hide
+    /// their window; a window the user closed from inside leaves its page saying so.
     pub(super) fn sync_browsers(&self) {
+        let overlay = self.overlay_open();
         for page in &self.pages.browsers {
             if let Dock::Docked(w) = page.dock.get()
                 && !dock::alive(w)
@@ -264,7 +326,7 @@ impl Workspace {
                 page.dock.set(Dock::Closed);
                 continue;
             }
-            if !self.shows(&page.owner) {
+            if overlay || !self.shows(&page.owner) {
                 page.hide();
             }
         }
@@ -283,18 +345,21 @@ impl Workspace {
         };
         // The same tab keeps the page: the owner stays; the old window (if any) goes.
         let old = self.pages.browsers.remove(ix);
-        let (owner, app) = (old.owner.clone(), old.app);
+        let (owner, app, dir) = (old.owner.clone(), old.app, old.dir.clone());
         drop(old);
-        let page = BrowserView::new(owner, app);
+        let mut page = BrowserView::new(owner, app);
+        page.dir = dir;
         let (state, styles) = (Rc::clone(&page.dock), Rc::clone(&page.styles));
+        let dir = page.dir.clone();
         self.pages.browsers.push(page);
-        self.start_dock(app, state, styles, window, cx);
+        self.start_dock(app, dir, state, styles, window, cx);
     }
 
     /// Finds or starts `app`'s window for the page whose state is `state`, and docks it.
     fn start_dock(
         &mut self,
         app: DockApp,
+        dir: Option<std::path::PathBuf>,
         state: Rc<Cell<Dock>>,
         styles: Rc<Cell<Option<dock::Styles>>>,
         window: &mut Window,
@@ -329,7 +394,7 @@ impl Workspace {
             // Started off the UI thread: finding it in the Start menu takes a moment.
             let launched = cx
                 .background_executor()
-                .spawn(async move { app.launch() })
+                .spawn(async move { app.launch(dir.as_deref()) })
                 .await;
             if launched.is_err() {
                 dock::unwatch();
@@ -396,7 +461,7 @@ impl Workspace {
             .child(super::drag_area("browser-drag", cx).flex_1().h_full())
             .child(crate::explorer::caption_buttons(window));
         let body: AnyElement = match page.dock.get() {
-            Dock::Docked(handle) => {
+            Dock::Docked(handle) if !self.overlay_open() => {
                 let shown = Rc::clone(&page.shown);
                 // Hands the paper's place to the docked window, in the window's physical pixels,
                 // on every frame: it may have been moved (its own maximize button, a drag of its
@@ -419,6 +484,8 @@ impl Workspace {
                 .size_full()
                 .into_any_element()
             }
+            // Under an overlay: the paper stays empty until it closes.
+            Dock::Docked(_) => div().size_full().into_any_element(),
             Dock::Opening => message(t!("browser.opening", app = name).into_owned(), None, cx),
             Dock::NotInstalled => {
                 message(t!("browser.no_brave", app = name).into_owned(), None, cx)
@@ -549,6 +616,10 @@ impl Workspace {
                     super::sidebar::SidebarAction::OpenApp(app),
                 )
             })
+            .chain([(
+                gpui::SharedString::from(rust_i18n::t!("browser.powershell_admin").into_owned()),
+                super::sidebar::SidebarAction::OpenAdminPowerShell,
+            )])
             .collect();
         self.open_sidebar_menu(at, items, cx);
     }

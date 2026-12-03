@@ -399,6 +399,7 @@ pub(crate) enum SessionPage {
     Claude,
     Chatgpt,
     Zalo,
+    Powershell,
 }
 
 const fn half() -> f32 {

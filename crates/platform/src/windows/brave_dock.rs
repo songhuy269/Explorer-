@@ -30,15 +30,16 @@ use windows::Win32::System::Threading::{
 use windows::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent};
 use windows::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::{
+    EVENT_OBJECT_LOCATIONCHANGE, GWLP_HWNDPARENT, GetWindowRect, SWP_NOMOVE, SWP_NOSIZE,
+    SWP_NOZORDER,
+};
+use windows::Win32::UI::WindowsAndMessaging::{
     EVENT_OBJECT_SHOW, EnumWindows, GW_OWNER, GWL_EXSTYLE, GWL_STYLE, GetClassNameW, GetWindow,
     GetWindowLongPtrW, GetWindowTextLengthW, GetWindowThreadProcessId, HWND_TOP, IsWindow,
     IsWindowVisible, OBJID_WINDOW, PostMessageW, SW_HIDE, SW_RESTORE, SWP_FRAMECHANGED,
     SWP_HIDEWINDOW, SWP_NOACTIVATE, SWP_SHOWWINDOW, SetWindowLongPtrW, SetWindowPos, ShowWindow,
     WINEVENT_OUTOFCONTEXT, WM_CLOSE, WS_CAPTION, WS_CHILD, WS_EX_APPWINDOW, WS_EX_TOOLWINDOW,
     WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_POPUP, WS_SYSMENU, WS_THICKFRAME,
-};
-use windows::Win32::UI::WindowsAndMessaging::{
-    GWLP_HWNDPARENT, GetWindowRect, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
 };
 use windows::core::{BOOL, PWSTR};
 
@@ -56,16 +57,30 @@ pub enum DockApp {
     ChatGpt,
     /// Zalo PC: its main window.
     Zalo,
+    /// Windows PowerShell in a console window of its own per tab, started in a folder.
+    PowerShell,
 }
 
 impl DockApp {
     /// The image name of its process, lowercase.
-    const fn process(self) -> &'static str {
+    /// The image names of the processes its windows belong to, lowercase. A console window is
+    /// reported as its host's or its shell's, depending on the Windows version.
+    const fn processes(self) -> &'static [&'static str] {
         match self {
-            Self::Brave => "brave.exe",
-            Self::Claude => "claude.exe",
-            Self::ChatGpt => "chatgpt.exe",
-            Self::Zalo => "zalo.exe",
+            Self::Brave => &["brave.exe"],
+            Self::Claude => &["claude.exe"],
+            Self::ChatGpt => &["chatgpt.exe"],
+            Self::Zalo => &["zalo.exe"],
+            Self::PowerShell => &["conhost.exe", "openconsole.exe", "powershell.exe"],
+        }
+    }
+
+    /// The window class its main windows must have, if one is required.
+    const fn class(self) -> Option<&'static str> {
+        match self {
+            Self::Brave => Some(CHROME_CLASS),
+            Self::PowerShell => Some("ConsoleWindowClass"),
+            Self::Claude | Self::ChatGpt | Self::Zalo => None,
         }
     }
 
@@ -76,13 +91,14 @@ impl DockApp {
             Self::Claude => "Claude",
             Self::ChatGpt => "ChatGPT",
             Self::Zalo => "Zalo",
+            Self::PowerShell => "Windows PowerShell",
         }
     }
 
     /// Whether the tab opens a window of its own (Brave), or takes the program's one main
     /// window (Claude).
     pub const fn own_window(self) -> bool {
-        matches!(self, Self::Brave)
+        matches!(self, Self::Brave | Self::PowerShell)
     }
 
     /// Where the program is installed, when it is a plain install SH can start directly.
@@ -124,16 +140,33 @@ impl DockApp {
             }
             // The Microsoft Store's: started through the Start menu.
             Self::ChatGpt => None,
+            Self::PowerShell => None,
         }
     }
 
     /// Starts it: Brave opens a new window; the others show their window (starting if they
     /// aren't running), from their exe or else their Start menu entry. Blocking (the Start menu
     /// is asked through PowerShell, about a second): call it off the UI thread.
-    pub fn launch(self) -> std::io::Result<()> {
+    pub fn launch(self, dir: Option<&std::path::Path>) -> std::io::Result<()> {
         use std::os::windows::process::CommandExt as _;
         /// `CREATE_NO_WINDOW`: no console flashes for PowerShell.
         const NO_WINDOW: u32 = 0x0800_0000;
+        if self == Self::PowerShell {
+            // Through conhost, so it gets a console window of its own (not a tab of Windows
+            // Terminal, which keeps all its windows in one process).
+            let system = system32();
+            let mut command = std::process::Command::new(system.join("conhost.exe"));
+            command
+                .arg(system.join(r"WindowsPowerShell\v1.0\powershell.exe"))
+                .arg("-NoExit");
+            if let Some(dir) = dir {
+                command
+                    .arg("-Command")
+                    .arg(set_location(dir))
+                    .current_dir(dir);
+            }
+            return command.spawn().map(drop);
+        }
         if let Some(exe) = self.exe() {
             let mut command = std::process::Command::new(exe);
             if self == Self::Brave {
@@ -159,6 +192,47 @@ impl DockApp {
             .arg(format!(r"shell:AppsFolder\{id}"))
             .spawn()
             .map(drop)
+    }
+}
+
+/// `C:\\Windows\\System32`.
+fn system32() -> PathBuf {
+    std::env::var_os("SystemRoot")
+        .map_or_else(|| PathBuf::from(r"C:\Windows"), PathBuf::from)
+        .join("System32")
+}
+
+/// PowerShell's command to go to `dir` (single quotes doubled inside its quotes).
+fn set_location(dir: &std::path::Path) -> String {
+    format!(
+        "Set-Location -LiteralPath '{}'",
+        dir.to_string_lossy().replace('\'', "''")
+    )
+}
+
+/// Opens PowerShell as administrator in `dir`, in a window of its own: Windows asks first (UAC),
+/// and keeps other programs, SH too, from taking an elevated window in.
+pub fn open_admin_powershell(dir: Option<&std::path::Path>) -> std::io::Result<()> {
+    use windows::Win32::UI::Shell::ShellExecuteW;
+    use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+    use windows::core::{HSTRING, w};
+    let exe = HSTRING::from(
+        system32()
+            .join(r"WindowsPowerShell\v1.0\powershell.exe")
+            .as_os_str(),
+    );
+    let params = match dir {
+        Some(dir) => format!("-NoExit -Command \"{}\"", set_location(dir)),
+        None => "-NoExit".to_owned(),
+    };
+    let params = HSTRING::from(params);
+    // SAFETY: plain strings that live through the call; no window owns the prompt.
+    let result = unsafe { ShellExecuteW(None, w!("runas"), &exe, &params, None, SW_SHOWNORMAL) };
+    // Values above 32 mean it started; the user saying no to UAC is one of the others.
+    if result.0 as isize > 32 {
+        Ok(())
+    } else {
+        Err(std::io::ErrorKind::PermissionDenied.into())
     }
 }
 
@@ -199,12 +273,14 @@ fn is_main_window(hwnd: HWND, app: DockApp) -> bool {
     let mut class = [0u16; 64];
     // SAFETY: hwnd is a window handle; class is writable for its length.
     let len = unsafe { GetClassNameW(hwnd, &mut class) };
-    let chromium = usize::try_from(len)
+    let class_name = usize::try_from(len)
         .ok()
         .and_then(|len| class.get(..len))
-        .is_some_and(|name| String::from_utf16_lossy(name) == CHROME_CLASS);
-    // Brave's browser windows are Chromium's; the other programs are matched by process alone.
-    if app == DockApp::Brave && !chromium {
+        .map(String::from_utf16_lossy)
+        .unwrap_or_default();
+    // Brave's browser windows are Chromium's, PowerShell's a console; the other programs are
+    // matched by process alone.
+    if app.class().is_some_and(|wanted| class_name != wanted) {
         return false;
     }
     // SAFETY: plain queries on a window handle.
@@ -217,7 +293,10 @@ fn is_main_window(hwnd: HWND, app: DockApp) -> bool {
     };
     let child = style & WS_CHILD.0 as isize != 0;
     let tool = ex & WS_EX_TOOLWINDOW.0 as isize != 0;
-    !child && !tool && !owned && process_name(hwnd).as_deref() == Some(app.process())
+    !child
+        && !tool
+        && !owned
+        && process_name(hwnd).is_some_and(|name| app.processes().contains(&name.as_str()))
 }
 
 /// `app`'s main windows on show now (visible, with a title), as raw handles.
@@ -378,6 +457,71 @@ struct Docked {
 thread_local! {
     /// The docked windows (UI thread).
     static DOCKED: RefCell<HashMap<isize, Docked>> = RefCell::new(HashMap::new());
+    /// The guard hook ([`on_guard`]), set with the first docked window.
+    static GUARD: std::cell::Cell<Option<HWINEVENTHOOK>> = const { std::cell::Cell::new(None) };
+}
+
+/// Keeps docked windows where SH puts them. Programs show and move their own windows (Zalo on a
+/// new message, Electron apps restoring their size): one whose tab is hidden is hidden again, one
+/// that moved is put back, or it would cover SH's tab strip and take its clicks.
+unsafe extern "system" fn on_guard(
+    _: HWINEVENTHOOK,
+    _: u32,
+    hwnd: HWND,
+    object: i32,
+    _: i32,
+    _: u32,
+    _: u32,
+) {
+    if object != OBJID_WINDOW.0 || hwnd.is_invalid() {
+        return;
+    }
+    let raw = hwnd.0 as isize;
+    let Some(docked) = DOCKED.with_borrow(|d| d.get(&raw).copied()) else {
+        return;
+    };
+    match docked.at {
+        Some(at) => put(raw, docked.owner, at),
+        None => {
+            // SAFETY: plain window calls on a handle the event named.
+            unsafe {
+                if IsWindowVisible(hwnd).as_bool() {
+                    let _ = SetWindowPos(
+                        hwnd,
+                        None,
+                        0,
+                        0,
+                        0,
+                        0,
+                        SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOMOVE | SWP_NOSIZE | SWP_HIDEWINDOW,
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// Sets the guard hook once (UI thread): shows and moves of any window come to [`on_guard`],
+/// which looks only at docked ones.
+fn guard() {
+    if GUARD.get().is_some() {
+        return;
+    }
+    // SAFETY: an out-of-context hook with a callback that lives for the program.
+    let hook = unsafe {
+        SetWinEventHook(
+            EVENT_OBJECT_SHOW,
+            EVENT_OBJECT_LOCATIONCHANGE,
+            None,
+            Some(on_guard),
+            0,
+            0,
+            WINEVENT_OUTOFCONTEXT,
+        )
+    };
+    if !hook.is_invalid() {
+        GUARD.set(Some(hook));
+    }
 }
 
 /// Our subclass of Arke's window (`SetWindowSubclass`'s id).
@@ -492,6 +636,7 @@ pub fn dock(child: isize, parent: isize) -> Option<Styles> {
         Styles { style, ex }
     };
     DOCKED.with_borrow_mut(|d| d.insert(raw, Docked { owner, at: None }));
+    guard();
     Some(styles)
 }
 

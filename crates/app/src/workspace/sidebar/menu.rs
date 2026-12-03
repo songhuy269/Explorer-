@@ -41,6 +41,7 @@ const fn menu_glyph(action: &SidebarAction) -> Option<Icon> {
     use SidebarAction as A;
     Some(match action {
         A::OpenInNewTab(_) | A::OpenRecycleInNewTab | A::OpenApp(_) => Icon::TabOpen,
+        A::OpenAdminPowerShell => Icon::Terminal,
         A::TogglePin(_) | A::SetRecyclePinned(_) | A::TogglePinTab(_) => Icon::Pin,
         A::MoveToList(_) => Icon::ViewList,
         A::MoveToTiles(_) => Icon::ViewGrid,
@@ -102,6 +103,7 @@ const fn menu_group(action: &SidebarAction) -> u8 {
         A::OpenInNewTab(_)
         | A::OpenRecycleInNewTab
         | A::OpenApp(_)
+        | A::OpenAdminPowerShell
         | A::OpenFile(_)
         | A::RevealFile(_)
         | A::ShelfReveal(_) => 0,

@@ -71,6 +71,13 @@ struct NetDialogSlot {
     _events: Subscription,
 }
 
+impl Dialogs {
+    /// Whether one of the dialogs is open (a docked program's window steps aside for it).
+    pub(super) const fn any_open(&self) -> bool {
+        self.net.is_some() || self.archive_password.is_some()
+    }
+}
+
 impl Workspace {
     /// Opens Arke's network login/connect dialog.
     pub(crate) fn open_net_dialog(

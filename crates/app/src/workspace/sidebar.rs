@@ -65,6 +65,8 @@ pub(super) use tree::place_default_name;
 pub(super) enum SidebarAction {
     /// SH: open a program (Claude, ChatGPT, Zalo) in a tab (the Apps menu).
     OpenApp(super::browser_page::DockApp),
+    /// SH: PowerShell as administrator, in a window of its own (the Apps menu).
+    OpenAdminPowerShell,
     OpenInNewTab(PathBuf),
     TogglePin(PathBuf),
     /// Move a tile down to the pinned list.

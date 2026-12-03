@@ -306,6 +306,51 @@ fn app_main(mut args: Args) {
         }
         return;
     }
+    // SH: a build started from wherever it was downloaded settles in one place
+    // (`%LOCALAPPDATA%\\Programs\\SH\\SH.exe`) and runs from there, so the taskbar pin, its icon,
+    // the folder handler and sign-in start always point at one file that exists. A newer download
+    // replaces the copy there (the resident copy quits first); an older one just starts it.
+    #[cfg(windows)]
+    if !args.embedding
+        && !args.background
+        && let Ok(exe) = std::env::current_exe()
+        && let Some(home) = sh_home()
+        && !same_path(&exe, &home)
+    {
+        let modified = |p: &std::path::Path| std::fs::metadata(p).and_then(|m| m.modified()).ok();
+        let newer = match (modified(&exe), modified(&home)) {
+            (Some(mine), Some(there)) => mine > there,
+            (_, None) => true,
+            _ => false,
+        };
+        if newer {
+            platform::sys::replace_other_copy(&exe, Duration::from_secs(15));
+            if let Some(dir) = home.parent() {
+                let _ = std::fs::create_dir_all(dir);
+            }
+            // The copy there may take a moment to be let go of after its process exits.
+            let mut copied = false;
+            for _ in 0..20 {
+                if std::fs::copy(&exe, &home).is_ok() {
+                    copied = true;
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(250));
+            }
+            log::info!(
+                "settled this build at {} (copied: {copied})",
+                home.display()
+            );
+        }
+        if home.is_file()
+            && std::process::Command::new(&home)
+                .args(std::env::args_os().skip(1))
+                .spawn()
+                .is_ok()
+        {
+            return;
+        }
+    }
     // SH: started from a newer exe while an older build is resident: that one quits and this one
     // takes over (its windows are restored from the saved session), so a new build only needs to
     // be started. Not for COM (`-Embedding`), which waits on this copy.
@@ -624,4 +669,27 @@ fn app_main(mut args: Args) {
             cx.activate(true);
         }
     });
+}
+
+/// SH's one place to run from: `%LOCALAPPDATA%\\Programs\\SH\\SH.exe`.
+#[cfg(windows)]
+fn sh_home() -> Option<std::path::PathBuf> {
+    Some(
+        std::path::PathBuf::from(std::env::var_os("LOCALAPPDATA")?)
+            .join("Programs")
+            .join("SH")
+            .join("SH.exe"),
+    )
+}
+
+/// Whether two paths name the same file (case aside, as Windows compares them).
+#[cfg(windows)]
+fn same_path(a: &std::path::Path, b: &std::path::Path) -> bool {
+    let canon = |p: &std::path::Path| {
+        std::fs::canonicalize(p)
+            .unwrap_or_else(|_| p.to_path_buf())
+            .to_string_lossy()
+            .to_lowercase()
+    };
+    canon(a) == canon(b)
 }
