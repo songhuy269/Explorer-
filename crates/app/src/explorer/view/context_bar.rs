@@ -271,8 +271,14 @@ impl Explorer {
             .gap(theme::s_4())
             .child(tools)
             .child(preview_button(self.display.preview_pane, cx))
+            .when(self.pane.add_pane, |d| {
+                d.child(add_pane_button(cx.listener(|_, _: &ClickEvent, _, cx| {
+                    cx.emit(ExplorerEvent::AddPane)
+                })))
+            })
             .child(split_button(
                 self.pane.split,
+                self.pane.three,
                 cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(ExplorerEvent::ToggleSplit)),
             ))
     }
@@ -512,7 +518,8 @@ impl Explorer {
         // Synchronized browsing and compare (the last pane of a split tab): 28 px each, 4 apart,
         // and the gap before them. A pinned tab has no synchronized browsing.
         let toggles = if self.pane.pair_toggles {
-            let n = if self.locked { 1. } else { 2. };
+            // SH: and the button adding a third pane.
+            let n = if self.locked { 2. } else { 3. };
             (theme::s_6() * 2. + theme::icon()) * n + theme::s_4() * n
         } else {
             px(0.)
@@ -936,11 +943,25 @@ fn preview_button(on: bool, cx: &mut Context<Explorer>) -> impl IntoElement + us
 }
 
 /// Split / unsplit.
-fn split_button(
-    split: bool,
+/// SH: opens a third pane next to the last one.
+fn add_pane_button(
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> impl IntoElement {
-    let label = if split {
+    let label = t!("ctx.add_pane");
+    crate::components::Toggle::new("add-pane", Icon::ViewColumns, label.clone(), false)
+        .into_div()
+        .toolbar_button("add-pane", on_click)
+        .tooltip_below(label)
+}
+
+fn split_button(
+    split: bool,
+    three: bool,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> impl IntoElement {
+    let label = if three {
+        t!("ctx.split_fewer")
+    } else if split {
         t!("ctx.split_off")
     } else {
         t!("ctx.split_on")

@@ -126,7 +126,7 @@ impl Sidebar {
             .enumerate()
             .map(|(pane, title)| {
                 div()
-                    .id(("tab-half", ix * 2 + pane))
+                    .id(("tab-half", ix * super::super::MAX_PANES + pane))
                     .flex_1()
                     .min_w_0()
                     .h(theme::h_ctl_sm())

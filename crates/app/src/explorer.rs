@@ -487,6 +487,8 @@ pub(crate) enum ExplorerEvent {
     },
     /// Split or unsplit the current tab.
     ToggleSplit,
+    /// SH: open a third pane next to the last one.
+    AddPane,
     /// This pane was clicked (becomes the active side in dual pane).
     Activated,
     /// Dual pane: switch to the other side.
@@ -585,6 +587,10 @@ pub(crate) struct PaneInfo {
     /// Dual pane: the sync and compare toggles go in this pane's context bar. They act on the
     /// pair, so a split tab draws them once (the rightmost pane), not once per side.
     pub(crate) pair_toggles: bool,
+    /// SH: a split tab with room for a third pane: its button goes in this pane's context bar.
+    pub(crate) add_pane: bool,
+    /// SH: the tab has three panes.
+    pub(crate) three: bool,
 }
 
 impl Default for PaneInfo {
@@ -600,6 +606,8 @@ impl Default for PaneInfo {
             synced: false,
             comparing: false,
             pair_toggles: false,
+            add_pane: false,
+            three: false,
         }
     }
 }

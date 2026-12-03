@@ -1,4 +1,4 @@
-//! Dual pane: splitting a tab and merging two, the panes' layout, and drawing the area under the
+//! Dual pane (three panes in SH): splitting a tab and merging two, the panes' layout, and drawing the area under the
 //! title row with the divider between the panes and their shared preview.
 
 use std::path::{Path, PathBuf};
@@ -7,7 +7,7 @@ use std::time::Instant;
 use gpui::{AnyElement, Context, MouseDownEvent, MouseMoveEvent, Window, div, prelude::*, px};
 use rust_i18n::t;
 
-use super::{DraggedTab, Tab, Workspace};
+use super::{DraggedTab, MAX_PANES, Tab, Workspace};
 use crate::explorer::PaneInfo;
 use crate::splitter::{DragEnd, Splitter};
 use crate::theme;
@@ -26,7 +26,11 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.tabs.get(tab_ix).is_none_or(Tab::is_split) {
+        if self
+            .tabs
+            .get(tab_ix)
+            .is_none_or(|t| t.panes.len() >= MAX_PANES)
+        {
             return;
         }
         let pane = self.make_pane(path, None, Instant::now(), window, cx);
@@ -34,8 +38,8 @@ impl Workspace {
         self.split_cue.1.fire();
         let tab = &mut self.tabs[tab_ix];
         tab.panes.push(pane);
-        tab.active_pane = 1;
-        tab.ratio = 0.5;
+        tab.active_pane = tab.panes.len() - 1;
+        Self::even_out(tab, cx);
         self.active = tab_ix;
         self.focus_active(window, cx);
         cx.notify();
@@ -54,6 +58,25 @@ impl Workspace {
             return;
         };
         if !tab.is_split() {
+            return;
+        }
+        if tab.panes.len() > 2 {
+            // SH: three panes: the last one other than `keep` goes to its own tab, next to it.
+            let keep = keep.min(tab.panes.len() - 1);
+            let gone = if keep == tab.panes.len() - 1 {
+                keep - 1
+            } else {
+                tab.panes.len() - 1
+            };
+            let other = tab.panes.remove(gone);
+            tab.active_pane = if keep > gone { keep - 1 } else { keep };
+            tab.ratio = 0.5;
+            let mut split_off = Tab::new(other);
+            split_off.pinned = tab.pinned;
+            self.tabs.insert(tab_ix + 1, split_off);
+            self.active = tab_ix;
+            self.focus_active(window, cx);
+            cx.notify();
             return;
         }
         let keep = keep.min(1);
@@ -92,7 +115,7 @@ impl Workspace {
             || from >= self.tabs.len()
             || into >= self.tabs.len()
             || self.tabs[from].is_split()
-            || self.tabs[into].is_split()
+            || self.tabs[into].panes.len() >= MAX_PANES
         {
             return;
         }
@@ -101,19 +124,38 @@ impl Workspace {
         self.tabs[into].synced = false;
         let tab = &mut self.tabs[into];
         tab.panes.extend(moved.panes);
-        tab.active_pane = 1;
-        tab.ratio = 0.5;
+        tab.active_pane = tab.panes.len() - 1;
+        Self::even_out(tab, cx);
         self.active = into;
         self.focus_active(window, cx);
         cx.notify();
+    }
+
+    /// Equal widths after a pane comes or goes. Three panes have no synchronized browsing or
+    /// compare (they act on a pair), so those stop.
+    fn even_out(tab: &mut Tab, cx: &mut Context<Self>) {
+        tab.ratio = 0.5;
+        tab.ratio2 = 0.5;
+        if tab.panes.len() > 2 {
+            tab.ratio = 1. / 3.;
+            tab.synced = false;
+            if tab.compare.take().is_some() {
+                for pane in &tab.panes {
+                    pane.view.update(cx, |e, cx| e.set_compare(None, cx));
+                }
+            }
+        }
     }
 
     /// Before paint, gives each pane its layout info (split, active, the other side's folder).
     pub(super) fn sync_panes(&mut self, cx: &mut Context<Self>) {
         let tab = &self.tabs[self.active];
         let split = tab.is_split();
+        let pair = tab.panes.len() == 2;
+        let shares = tab.shares();
         // Split view shows one preview for the tab, at its right end, following the active side.
-        let shared = if split && tab.view().read(cx).display.preview_pane {
+        // Three panes leave it no room.
+        let shared = if pair && tab.view().read(cx).display.preview_pane {
             let mins = [0, 1].map(|i| tab.panes[i].view.read(cx).bare_list_width());
             crate::explorer::shared_preview(
                 self.last_viewport_width,
@@ -137,18 +179,16 @@ impl Workspace {
                 split,
                 active: i == tab.active_pane,
                 peer: if split {
-                    paths[1 - i.min(1)].clone()
+                    paths[tab.peer_of(i)].clone()
                 } else {
                     None
                 },
-                synced: split && tab.synced && !tab.pinned,
-                comparing: split && tab.compare.is_some(),
-                pair_toggles: split && i == last,
-                share: match (split, i) {
-                    (false, _) => 1.,
-                    (true, 0) => tab.ratio,
-                    (true, _) => 1. - tab.ratio,
-                },
+                synced: pair && tab.synced && !tab.pinned,
+                comparing: pair && tab.compare.is_some(),
+                pair_toggles: pair && i == last,
+                add_pane: pair && i == last,
+                three: tab.panes.len() > 2,
+                share: shares.get(i).copied().unwrap_or(1.),
                 reserve,
                 trailing: shared.is_some() && i == last,
                 preview_host: shared.filter(|_| i == tab.active_pane),
@@ -165,9 +205,24 @@ impl Workspace {
             .shared_preview
             .map_or(px(0.), crate::explorer::SharedPreview::reserve);
         let width = window.viewport_size().width - theme::sidebar_width() - reserve;
-        let ratio = (x - theme::sidebar_width()) / width;
-        let min = (pane_min() / width).min(0.5);
-        self.tabs[self.active].ratio = ratio.clamp(min, 1. - min);
+        let at = (x - theme::sidebar_width()) / width;
+        let gutter = self.dividers.pane_gutter;
+        let tab = &mut self.tabs[self.active];
+        let n = tab.panes.len();
+        let min = (pane_min() / width).min(1. / n as f32);
+        if n < 3 {
+            tab.ratio = at.clamp(min, 1. - min);
+        } else {
+            // Moving one divider keeps the other where it is.
+            let second = tab.ratio + (1. - tab.ratio) * tab.ratio2;
+            let (first, second) = if gutter == 0 {
+                (at.min(second - min).max(min), second)
+            } else {
+                (tab.ratio, at.max(tab.ratio + min).min(1. - min))
+            };
+            tab.ratio = first;
+            tab.ratio2 = ((second - first) / (1. - first)).clamp(0.05, 0.95);
+        }
         cx.notify();
     }
 
@@ -199,45 +254,7 @@ impl Workspace {
                 .child(tab.panes[0].view.clone())
                 .into_any_element();
         }
-        // Zero-width divider; the hit area extends left into the gap between the two papers,
-        // centered on it.
         let gap = theme::paper_gap();
-        let hit = div()
-            .absolute()
-            .top_0()
-            .bottom(gap)
-            .left(-gap / 2. - theme::s_6())
-            .w(theme::s_12())
-            .flex()
-            .items_center()
-            .justify_center();
-        let pill = div()
-            .w(crate::theme::scaled_px(3.))
-            .h(theme::s_32() + theme::s_8())
-            .rounded(theme::R_FULL)
-            .bg(theme::line_strong());
-        let handle = Splitter::new("pane-gutter", gpui::CursorStyle::ResizeColumn)
-            .round(true)
-            .dragging(self.dividers.panes)
-            .on_start(cx.listener(|this, _: &MouseDownEvent, _, cx| {
-                this.dividers.panes = true;
-                cx.notify();
-            }))
-            // Double click resets to 50/50.
-            .on_double_click(cx.listener(|this, _: &MouseDownEvent, _, cx| {
-                this.tabs[this.active].ratio = 0.5;
-                cx.notify();
-            }))
-            .on_drag(cx.listener(|this, e: &MouseMoveEvent, window, cx| {
-                this.drag_pane_gutter(e.position.x, window, cx);
-            }))
-            .on_end(cx.listener(|this, _: &DragEnd, _, cx| {
-                if std::mem::take(&mut this.dividers.panes) {
-                    cx.notify();
-                }
-            }))
-            .render(hit, pill);
-        let gutter = div().relative().w(px(0.)).h_full().child(handle);
         // The divider's ratio applies to what the shared preview leaves. The right pane's box runs
         // on under the preview, and the preview sits on top of it.
         let reserve = self
@@ -256,31 +273,83 @@ impl Workspace {
                     .child(preview),
             )
         });
-        div()
-            .relative()
-            .flex()
-            .flex_1()
-            .min_h_0()
-            .w_full()
-            .child(
+        let shares = tab.shares();
+        let last = tab.panes.len() - 1;
+        let mut area = div().relative().flex().flex_1().min_h_0().w_full();
+        for (ix, pane) in tab.panes.iter().enumerate() {
+            let view = pane.view.clone();
+            let id = view.entity_id();
+            let boxed = if ix == last {
+                div().h_full().flex_1().min_w_0().child(view)
+            } else {
                 div()
                     .h_full()
-                    .w((self.panes_width_hint() - reserve) * tab.ratio)
+                    .w((self.panes_width_hint() - reserve) * shares[ix])
                     .flex_none()
-                    .child(tab.panes[0].view.clone()),
-            )
-            .child(gutter)
-            .child(self.render_split_right(tab, window))
-            .children(shared)
-            .into_any_element()
+                    .child(view)
+            };
+            area = area.child(self.slide_in(boxed, id, window));
+            if ix < last {
+                area = area.child(self.pane_gutter(ix, cx));
+            }
+        }
+        area.children(shared).into_any_element()
     }
 
-    /// The right pane of a split tab. Just split, it slides in from the right as it fades in,
-    /// already laid out (the left pane has its new width at once) and taking clicks.
-    fn render_split_right(&self, tab: &Tab, window: &Window) -> gpui::Div {
-        let right = &tab.panes[1].view;
-        let pane = div().h_full().flex_1().min_w_0().child(right.clone());
-        if self.split_cue.0 == Some(right.entity_id()) {
+    /// Zero-width divider after pane `ix`; the hit area extends left into the gap between the
+    /// papers, centered on it.
+    fn pane_gutter(&self, ix: usize, cx: &mut Context<Self>) -> gpui::Div {
+        let gap = theme::paper_gap();
+        let hit = div()
+            .absolute()
+            .top_0()
+            .bottom(gap)
+            .left(-gap / 2. - theme::s_6())
+            .w(theme::s_12())
+            .flex()
+            .items_center()
+            .justify_center();
+        let pill = div()
+            .w(crate::theme::scaled_px(3.))
+            .h(theme::s_32() + theme::s_8())
+            .rounded(theme::R_FULL)
+            .bg(theme::line_strong());
+        let id = if ix == 0 {
+            "pane-gutter"
+        } else {
+            "pane-gutter-2"
+        };
+        let handle = Splitter::new(id, gpui::CursorStyle::ResizeColumn)
+            .round(true)
+            .dragging(self.dividers.panes && self.dividers.pane_gutter == ix)
+            .on_start(cx.listener(move |this, _: &MouseDownEvent, _, cx| {
+                this.dividers.panes = true;
+                this.dividers.pane_gutter = ix;
+                cx.notify();
+            }))
+            // Double click shares the width evenly again.
+            .on_double_click(cx.listener(|this, _: &MouseDownEvent, _, cx| {
+                let tab = &mut this.tabs[this.active];
+                tab.ratio = 1. / tab.panes.len() as f32;
+                tab.ratio2 = 0.5;
+                cx.notify();
+            }))
+            .on_drag(cx.listener(|this, e: &MouseMoveEvent, window, cx| {
+                this.drag_pane_gutter(e.position.x, window, cx);
+            }))
+            .on_end(cx.listener(|this, _: &DragEnd, _, cx| {
+                if std::mem::take(&mut this.dividers.panes) {
+                    cx.notify();
+                }
+            }))
+            .render(hit, pill);
+        div().relative().w(px(0.)).h_full().child(handle)
+    }
+
+    /// A pane just split off slides in from the right as it fades in, already laid out (the
+    /// others have their new widths at once) and taking clicks.
+    fn slide_in(&self, pane: gpui::Div, id: gpui::EntityId, window: &Window) -> gpui::Div {
+        if self.split_cue.0 == Some(id) {
             let ease = crate::motion::ease_out;
             self.split_cue
                 .1
@@ -296,7 +365,7 @@ impl Workspace {
         let into = self.active;
         if from == into
             || self.tabs.get(from).is_none_or(Tab::is_split)
-            || self.tabs[into].is_split()
+            || self.tabs[into].panes.len() >= MAX_PANES
         {
             return None;
         }
@@ -312,7 +381,8 @@ impl Workspace {
                 })
                 .bottom(theme::paper_gap())
                 .right(theme::paper_gap())
-                .w((self.panes_width_hint() - theme::paper_gap()) / 2.)
+                .w((self.panes_width_hint() - theme::paper_gap())
+                    / (self.tabs[into].panes.len() + 1) as f32)
                 .flex()
                 .items_center()
                 .justify_center()

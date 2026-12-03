@@ -186,6 +186,8 @@ struct Tab {
     active_pane: usize,
     /// Width fraction of the left pane.
     ratio: f32,
+    /// SH: three panes: the middle pane's fraction of what the left one leaves.
+    ratio2: f32,
     /// Pinned tabs sit at the top of the list (always a prefix of `Workspace::tabs`), look
     /// compact, and middle click, "Close other tabs" and "Close all tabs" leave them open.
     pinned: bool,
@@ -211,12 +213,37 @@ impl Tab {
             panes: vec![pane],
             active_pane: 0,
             ratio: 0.5,
+            ratio2: 0.5,
             pinned: false,
             synced: false,
             compare: None,
         }
     }
+
+    /// Each pane's width fraction, left to right.
+    fn shares(&self) -> Vec<f32> {
+        match self.panes.len() {
+            0 | 1 => vec![1.],
+            2 => vec![self.ratio, 1. - self.ratio],
+            _ => {
+                let rest = 1. - self.ratio;
+                vec![self.ratio, rest * self.ratio2, rest * (1. - self.ratio2)]
+            }
+        }
+    }
+
+    /// The pane "the other side" means for pane `i`: the next one, or the one before the last.
+    const fn peer_of(&self, i: usize) -> usize {
+        if i + 1 < self.panes.len() {
+            i + 1
+        } else {
+            i.saturating_sub(1)
+        }
+    }
 }
+
+/// SH: split view takes up to three panes.
+pub(crate) const MAX_PANES: usize = 3;
 
 thread_local! {
     /// Folder just pinned to the list (tiles were full) and its serial, so the sidebar row flashes
@@ -315,6 +342,8 @@ pub(crate) struct Dividers {
     pub(crate) sidebar: bool,
     /// Dragging the divider between the panes.
     panes: bool,
+    /// Which divider (0: after the first pane, 1: after the second).
+    pane_gutter: usize,
 }
 
 /// The Ctrl+T palette over the window: the one open (and the window's subscription to it), and

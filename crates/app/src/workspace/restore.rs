@@ -126,10 +126,14 @@ impl Workspace {
                 self.insert_tab(first.clone(), at, false, window, cx)
             };
             next = tab_ix + 1;
-            if let Some(second) = saved.panes.get(1) {
-                self.split(tab_ix, second.clone(), window, cx);
-                if let Some(tab) = self.tabs.get_mut(tab_ix) {
-                    tab.active_pane = saved.active_pane.min(1);
+            for more in saved.panes.iter().skip(1) {
+                self.split(tab_ix, more.clone(), window, cx);
+            }
+            if let Some(tab) = self.tabs.get_mut(tab_ix)
+                && tab.is_split()
+            {
+                tab.active_pane = saved.active_pane.min(tab.panes.len() - 1);
+                if tab.panes.len() == 2 {
                     tab.ratio = saved.ratio.clamp(0.2, 0.8);
                 }
             }

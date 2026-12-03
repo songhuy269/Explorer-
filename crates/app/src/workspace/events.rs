@@ -199,6 +199,13 @@ impl Workspace {
                     self.split(tab_ix, path, window, cx);
                 }
             }
+            ExplorerEvent::AddPane => {
+                let path = source
+                    .read(cx)
+                    .display_path()
+                    .map_or_else(home, Path::to_path_buf);
+                self.split(tab_ix, path, window, cx);
+            }
             ExplorerEvent::Activated => self.activate_pane(tab_ix, pane_ix, window, cx),
             // The question is drawn over the pane that asks: its tab comes forward (#642).
             ExplorerEvent::ConflictAsked if tab_ix != self.active => {
@@ -252,7 +259,8 @@ impl Workspace {
                 self.import_settings_from_menu(path.clone(), window, cx);
             }
             ExplorerEvent::FocusOtherPane => {
-                self.activate_pane(tab_ix, 1 - pane_ix.min(1), window, cx);
+                let next = (pane_ix + 1) % self.tabs[tab_ix].panes.len().max(1);
+                self.activate_pane(tab_ix, next, window, cx);
             }
             ExplorerEvent::StepStop(forward) => {
                 self.step_stop(*forward, window, cx);

@@ -916,6 +916,22 @@ ctx.split_off:
   es: Volver a un panel
   pt-BR: Voltar a um painel
   ja: 1 つのペインに戻す
+ctx.add_pane:
+  en: "Add a third pane"
+  zh-TW: "新增第三個窗格"
+  zh-CN: "添加第三个窗格"
+  de: Dritten Bereich hinzufügen
+  es: Añadir un tercer panel
+  pt-BR: Adicionar um terceiro painel
+  ja: 3 つ目のペインを追加
+ctx.split_fewer:
+  en: "Back to two panes"
+  zh-TW: "回到兩個窗格"
+  zh-CN: "回到两个窗格"
+  de: Zurück zu zwei Bereichen
+  es: Volver a dos paneles
+  pt-BR: Voltar a dois painéis
+  ja: 2 つのペインに戻す
 sel.count:
   en: "%{count} selected"
   zh-TW: 已選取 %{count} 個

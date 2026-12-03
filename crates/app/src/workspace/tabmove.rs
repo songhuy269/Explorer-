@@ -414,11 +414,11 @@ impl Workspace {
         let Some((_, first)) = panes.next() else {
             return;
         };
-        let second = panes.next();
-        if let Some((path, _)) = &second {
+        let rest: Vec<(PathBuf, History)> = panes.collect();
+        for (path, _) in &rest {
             self.split(ix, path.clone(), window, cx);
         }
-        let histories = std::iter::once(first).chain(second.map(|(_, h)| h));
+        let histories = std::iter::once(first).chain(rest.into_iter().map(|(_, h)| h));
         let Some(tab) = self.tabs.get_mut(ix) else {
             return;
         };
@@ -429,8 +429,10 @@ impl Workspace {
             });
         }
         tab.active_pane = moved.active_pane.min(tab.panes.len() - 1);
-        tab.ratio = moved.ratio.clamp(0.2, 0.8);
-        tab.synced = moved.synced && tab.is_split();
+        if tab.panes.len() == 2 {
+            tab.ratio = moved.ratio.clamp(0.2, 0.8);
+            tab.synced = moved.synced;
+        }
         self.active = ix;
         if moved.home {
             // Its history already holds the page as the place it was left from.

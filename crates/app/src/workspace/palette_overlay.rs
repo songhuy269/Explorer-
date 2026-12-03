@@ -198,7 +198,7 @@ impl Workspace {
             // Already split: open on the other side.
             let tab_ix = self.active;
             if self.tabs[tab_ix].is_split() {
-                let other = 1 - self.tabs[tab_ix].active_pane.min(1);
+                let other = self.tabs[tab_ix].peer_of(self.tabs[tab_ix].active_pane);
                 let view = self.tabs[tab_ix].panes[other].view.clone();
                 view.update(cx, |e, cx| e.navigate(path, NavKind::New, cx));
                 self.activate_pane(tab_ix, other, window, cx);

@@ -351,7 +351,12 @@ impl Workspace {
         }
         if let Some(second) = paths.next() {
             self.split(at, second, window, cx);
-            if let Some(tab) = self.tabs.get_mut(at) {
+            for more in paths {
+                self.split(at, more, window, cx);
+            }
+            if let Some(tab) = self.tabs.get_mut(at)
+                && tab.panes.len() == 2
+            {
                 tab.ratio = closed.ratio;
                 tab.synced = closed.synced;
             }
@@ -547,7 +552,7 @@ impl Workspace {
             self.close_tab(tab_ix, window, cx);
             return;
         }
-        let side = tab.active_pane.min(1);
+        let side = tab.active_pane.min(tab.panes.len() - 1);
         if let Some(path) = tab.panes[side]
             .view
             .read(cx)
@@ -571,7 +576,9 @@ impl Workspace {
         let tab = &mut self.tabs[tab_ix];
         // Dropping the pane stops its directory service, watchers and searches.
         let closed = tab.panes.remove(side);
-        tab.active_pane = 0;
+        tab.active_pane = side.min(tab.panes.len() - 1);
+        tab.ratio = 0.5;
+        tab.ratio2 = 0.5;
         tab.synced = false;
         if tab.compare.take().is_some() {
             for pane in [&tab.panes[0], &closed] {

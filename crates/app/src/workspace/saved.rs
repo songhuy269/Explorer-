@@ -141,7 +141,7 @@ impl Workspace {
         let Some(step) = old.and_then(|old| path_move(&old, path)) else {
             return;
         };
-        let other = tab.panes[1 - pane_ix.min(1)].view.clone();
+        let other = tab.panes[tab.peer_of(pane_ix)].view.clone();
         let Some(base) = other.read(cx).current_path().map(Path::to_path_buf) else {
             return;
         };
@@ -412,12 +412,14 @@ impl Workspace {
         let first = saved.panes.first()?.clone();
         let at = self.tabs.len();
         let ix = self.insert_tab(first, at, false, window, cx);
-        if let Some(second) = saved.panes.get(1) {
-            self.split(ix, second.clone(), window, cx);
+        for more in saved.panes.iter().skip(1) {
+            self.split(ix, more.clone(), window, cx);
         }
         let tab = self.tabs.get_mut(ix)?;
         if tab.is_split() {
-            tab.active_pane = saved.active_pane.min(1);
+            tab.active_pane = saved.active_pane.min(tab.panes.len() - 1);
+        }
+        if tab.panes.len() == 2 {
             tab.ratio = saved.ratio.clamp(0.2, 0.8);
             tab.synced = saved.synced;
         }
