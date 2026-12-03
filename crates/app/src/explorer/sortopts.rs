@@ -329,7 +329,41 @@ impl Explorer {
             .children(columns)
             .child(div().my(theme::s_4()).h(px(1.)).bg(theme::line()))
             .children(directions)
+            // SH: folders mixed in with the files (Settings › Sorting › Folders has the other
+            // choices), a click away.
+            .child(div().my(theme::s_4()).h(px(1.)).bg(theme::line()))
+            .child(folders_mixed_row(cx))
     }
+}
+
+/// "Mixed with files": on, folders sort among the files; off, before them, as File Explorer.
+fn folders_mixed_row(cx: &mut Context<Explorer>) -> AnyElement {
+    use crate::settings::FolderOrder;
+    let mixed = crate::settings::SettingsStore::global(cx)
+        .read(cx)
+        .settings
+        .folders
+        == FolderOrder::Mixed;
+    choice_row(
+        "sort-folders-mixed".into(),
+        "sort-folders-mixed".to_owned(),
+        t!("settings.folders_mixed"),
+        (mixed, (false, false)),
+        move |_: &ClickEvent, _, cx: &mut gpui::App| {
+            crate::settings::SettingsStore::global(cx).update(cx, |store, cx| {
+                store.update(
+                    |st| {
+                        st.folders = if mixed {
+                            FolderOrder::First
+                        } else {
+                            FolderOrder::Mixed
+                        };
+                    },
+                    cx,
+                );
+            });
+        },
+    )
 }
 
 /// One choice in the flyout: a check when it is the current one, then its name; `(claim, ring)`:
