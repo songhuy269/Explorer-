@@ -1,11 +1,13 @@
 //! Formats read by Windows' own libarchive: RAR and the xz / bzip2 / zstd tars.
 //!
-//! Two ways in, best first:
+//! Three ways in, best first (7-Zip added by SH):
 //! 1. `archiveint.dll` (Windows 11 23H2 and later), loaded in-process ([`super::libarchive`]).
 //!    Names come back as UTF-16, so every name survives.
-//! 2. `tar.exe` (Windows 10 1803 and later, Server 2019+; [`super::bsdtar`]). Its front end
+//! 2. 7-Zip's `7z.exe`, when it is installed ([`super::sevenzip_cli`]): reads RAR5 and the rest
+//!    on Windows without the DLL.
+//! 3. `tar.exe` (Windows 10 1803 and later, Server 2019+; [`super::bsdtar`]). Its front end
 //!    converts names to the ANSI code page: names that don't fit are skipped by `-x` and crash
-//!    re-encoding, and older builds lack RAR5, xz and zstd. Used only when the DLL is missing.
+//!    re-encoding, and older builds lack RAR5, xz and zstd. Used only when neither is there.
 //!
 //! Either way the entries go through the same checks as zip and tar (safe paths, no overwrite,
 //! links skipped).
@@ -24,6 +26,10 @@ pub(super) fn list(
     {
         if let Some(api) = super::libarchive::api() {
             return super::libarchive::list(api, kind, path, max, decode_legacy);
+        }
+        // SH: 7-Zip when installed reads RAR5, which older Windows' tar.exe doesn't.
+        if let Some(seven) = super::sevenzip_cli::seven_zip() {
+            return super::sevenzip_cli::list(&seven, kind, path, max);
         }
         if let Some(tar) = super::bsdtar::tar_exe() {
             return super::bsdtar::list(&tar, kind, path, max, decode_legacy);
@@ -47,6 +53,9 @@ pub(super) fn extract(
     {
         if let Some(api) = super::libarchive::api() {
             return super::libarchive::extract(api, kind, archive, dest, opts);
+        }
+        if let Some(seven) = super::sevenzip_cli::seven_zip() {
+            return super::sevenzip_cli::extract(&seven, kind, archive, dest, opts);
         }
         if let Some(tar) = super::bsdtar::tar_exe() {
             return super::bsdtar::extract(&tar, kind, archive, dest, opts);

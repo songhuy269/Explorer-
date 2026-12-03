@@ -28,6 +28,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 mod bsdtar;
 #[cfg(windows)]
 mod libarchive;
+#[cfg(windows)]
+mod sevenzip_cli;
 mod sevenz;
 mod system;
 mod zip_parallel;
