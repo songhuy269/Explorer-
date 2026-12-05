@@ -26,9 +26,14 @@ use crate::theme;
 #[cfg(windows)]
 mod sys {
     pub(super) use arke_platform::windows::taskbar::{
-        RunningWindow, activate, autohide, clock_text, hide_taskbar, open_panel, running_windows,
-        show_taskbar, taskbar_hidden,
+        RunningWindow, TrayClick, TrayIcon, activate, autohide, click_tray, clock_text,
+        hide_taskbar, open_calendar, open_panel, running_windows, show_taskbar, taskbar_hidden,
+        tray_icons,
     };
+
+    pub(super) fn tray_pixels(icon: isize) -> Option<arke_core::thumbs::Thumbnail> {
+        arke_platform::windows::icons::hicon_pixels(icon)
+    }
 
     pub(super) fn icon(exe: &std::path::Path, px: u32) -> Option<arke_core::thumbs::Thumbnail> {
         arke_platform::windows::icons::file_icon(exe, px)
@@ -63,12 +68,34 @@ mod sys {
     pub(super) fn icon(_: &std::path::Path, _: u32) -> Option<arke_core::thumbs::Thumbnail> {
         None
     }
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    pub(crate) struct TrayIcon {
+        pub(crate) toolbar: isize,
+        pub(crate) command: i32,
+        pub(crate) icon: isize,
+        pub(crate) tip: String,
+        pub(crate) system: bool,
+    }
+    #[derive(Clone, Copy)]
+    pub(crate) enum TrayClick {
+        Left,
+        Right,
+        Double,
+    }
+    pub(super) fn tray_icons() -> Vec<TrayIcon> {
+        Vec::new()
+    }
+    pub(super) fn click_tray(_: isize, _: i32, _: TrayClick) {}
+    pub(super) fn open_calendar() {}
+    pub(super) fn tray_pixels(_: isize) -> Option<arke_core::thumbs::Thumbnail> {
+        None
+    }
 }
 
 /// How often the strip looks at the desktop again.
 const EVERY: Duration = Duration::from_secs(1);
 /// The most program buttons drawn; the title bar keeps the rest of its room.
-const MAX_BUTTONS: usize = 14;
+const MAX_BUTTONS: usize = 10;
 /// The program icons' size, in physical pixels.
 const ICON_PX: u32 = 32;
 
@@ -76,6 +103,8 @@ const ICON_PX: u32 = 32;
 #[derive(Clone, Default, PartialEq, Eq)]
 struct Snapshot {
     windows: Vec<sys::RunningWindow>,
+    /// The notification area's icons (Windows 10).
+    tray: Vec<sys::TrayIcon>,
     time: String,
     date: String,
     taskbar_hidden: bool,
@@ -86,6 +115,8 @@ pub(crate) struct SysStrip {
     now: Snapshot,
     /// Each program's icon, once read (`None`: it has none, or it is being read).
     icons: HashMap<PathBuf, Option<Arc<RenderImage>>>,
+    /// The notification area's icons, by handle.
+    tray_icons: HashMap<isize, Option<Arc<RenderImage>>>,
 }
 
 struct StripGlobal(Entity<SysStrip>);
@@ -117,6 +148,7 @@ pub(crate) fn strip(cx: &mut App) -> Option<Entity<SysStrip>> {
         SysStrip {
             now: Snapshot::default(),
             icons: HashMap::new(),
+            tray_icons: HashMap::new(),
         }
     });
     cx.set_global(StripGlobal(entity.clone()));
@@ -138,6 +170,7 @@ fn look() -> Snapshot {
     let (time, date) = sys::clock_text();
     Snapshot {
         windows: sys::running_windows(),
+        tray: sys::tray_icons(),
         time,
         date,
         taskbar_hidden: sys::taskbar_hidden(),
@@ -172,6 +205,17 @@ impl SysStrip {
                 },
             )
             .detach();
+        }
+        // Notification area icons: read once per handle (a program changing its icon gives a
+        // new one); handles gone are forgotten.
+        self.tray_icons
+            .retain(|handle, _| now.tray.iter().any(|t| t.icon == *handle));
+        for icon in now.tray.iter().map(|t| t.icon) {
+            if self.tray_icons.contains_key(&icon) {
+                continue;
+            }
+            let image = sys::tray_pixels(icon).and_then(crate::media::to_render_image);
+            self.tray_icons.insert(icon, image);
         }
         self.now = now;
         cx.notify();
@@ -263,6 +307,49 @@ impl Render for SysStrip {
                     sys::activate(hwnd);
                 })
         });
+        // The notification area: a small button per icon; a click, double click or right click
+        // on it is the same on the icon in the taskbar.
+        let tray: Vec<gpui::AnyElement> = now
+            .tray
+            .iter()
+            .enumerate()
+            .filter_map(|(ix, t)| {
+                let image = self.tray_icons.get(&t.icon).cloned().flatten()?;
+                let (toolbar, command) = (t.toolbar, t.command);
+                let button = div()
+                    .id(("sys-tray", ix))
+                    .w(theme::s_24())
+                    .h(theme::h_ctl())
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .justify_center()
+                    .rounded(theme::r_4())
+                    .cursor_pointer()
+                    .hover(|s| s.bg(theme::wash_strong()))
+                    .child(img(image).size(theme::s_16()))
+                    .on_click(move |e, _, cx| {
+                        cx.stop_propagation();
+                        let click = if e.click_count() >= 2 {
+                            sys::TrayClick::Double
+                        } else {
+                            sys::TrayClick::Left
+                        };
+                        sys::click_tray(toolbar, command, click);
+                    })
+                    .on_mouse_down(gpui::MouseButton::Right, move |_, _, cx| {
+                        cx.stop_propagation();
+                        sys::click_tray(toolbar, command, sys::TrayClick::Right);
+                    });
+                Some(if t.tip.is_empty() {
+                    button.into_any_element()
+                } else {
+                    button
+                        .tooltip(crate::workspace::tooltip(t.tip.clone()))
+                        .into_any_element()
+                })
+            })
+            .collect();
         let hidden = now.taskbar_hidden;
         let taskbar_tip = if hidden {
             t!("sys.show_taskbar")
@@ -286,17 +373,21 @@ impl Render for SysStrip {
                         .bg(theme::line_strong()),
                 )
             })
-            .child(
-                square("sys-quick")
-                    .child(glyph(Icon::Volume))
-                    .tooltip(crate::workspace::tooltip(
-                        t!("sys.quick_settings").to_string(),
-                    ))
-                    .on_click(|_, _, cx| {
-                        cx.stop_propagation();
-                        sys::open_panel(true);
-                    }),
-            )
+            .children(tray)
+            // Windows 11 has no readable notification area: its quick settings panel instead.
+            .when(now.tray.is_empty(), |d| {
+                d.child(
+                    square("sys-quick")
+                        .child(glyph(Icon::Volume))
+                        .tooltip(crate::workspace::tooltip(
+                            t!("sys.quick_settings").to_string(),
+                        ))
+                        .on_click(|_, _, cx| {
+                            cx.stop_propagation();
+                            sys::open_panel(true);
+                        }),
+                )
+            })
             .child(
                 square("sys-taskbar")
                     .child(glyph(if hidden {
@@ -335,7 +426,7 @@ impl Render for SysStrip {
                         .tooltip(crate::workspace::tooltip(t!("sys.calendar").to_string()))
                         .on_click(|_, _, cx| {
                             cx.stop_propagation();
-                            sys::open_panel(false);
+                            sys::open_calendar();
                         }),
                 )
             })

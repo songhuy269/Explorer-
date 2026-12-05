@@ -118,6 +118,20 @@ pub fn resource_icon(path: &Path, index: i32, px: u32) -> Option<Thumbnail> {
     icon_pixels(*color, *mask)
 }
 
+/// SH: the pixels of an icon handle another program owns (a notification area icon); the icon
+/// itself is left alone.
+pub fn hicon_pixels(raw: isize) -> Option<Thumbnail> {
+    let icon = HICON(raw as *mut core::ffi::c_void);
+    let mut parts = ICONINFO::default();
+    // SAFETY: GetIconInfo only reads the icon; a stale handle makes it fail; parts is valid.
+    unsafe { GetIconInfo(icon, &raw mut parts) }.ok()?;
+    // SAFETY: GetIconInfo made both bitmaps for this caller; deleted on drop, after they are read.
+    let color = unsafe { Owned::new(parts.hbmColor) };
+    // SAFETY: as above.
+    let mask = unsafe { Owned::new(parts.hbmMask) };
+    icon_pixels(*color, *mask)
+}
+
 /// Windows' thumbnail of a file (for videos: a frame), fitted within `size`. `None` if Windows
 /// has none (no thumbnail provider or codec for it). Loads thumbnail providers, which Windows runs
 /// in its own surrogate process; Arke calls this only in its thumbnail host (`thumb_host.rs`).

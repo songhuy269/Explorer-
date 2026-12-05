@@ -302,3 +302,316 @@ pub fn show_taskbar(autohide: bool) {
         set_autohide(false);
     }
 }
+
+// ---- SH: the notification area (Windows 10) ----
+
+const TB_GETBUTTON: u32 = 0x0417;
+const TB_BUTTONCOUNT: u32 = 0x0418;
+const TB_COMMANDTOINDEX: u32 = 0x0419;
+const TB_GETITEMRECT: u32 = 0x041D;
+const TB_GETBUTTONTEXTW: u32 = 0x044B;
+const TBSTATE_HIDDEN: u8 = 0x08;
+/// Room asked for in Explorer's memory: a button, its tray data, a rectangle and a tooltip.
+const REMOTE_SIZE: usize = 2048;
+const TEXT_AT: usize = 512;
+
+/// An icon of the notification area, as Windows 10's taskbar shows it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TrayIcon {
+    /// The toolbar it is a button of, and its command there (for clicks).
+    pub toolbar: isize,
+    pub command: i32,
+    /// The icon handle (shared between processes); a new one when the program changes it.
+    pub icon: isize,
+    /// Its tooltip.
+    pub tip: String,
+    /// Windows' own (network, sound, power) rather than a program's.
+    pub system: bool,
+}
+
+/// How a notification area icon is clicked.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TrayClick {
+    Left,
+    Right,
+    Double,
+}
+
+fn find_child(parent: Option<HWND>, after: Option<HWND>, class: PCWSTR) -> Option<HWND> {
+    // SAFETY: a plain window lookup by class.
+    unsafe { FindWindowExW(parent, after, class, PCWSTR::null()) }
+        .ok()
+        .filter(|h| !h.is_invalid())
+}
+
+/// The notification area's toolbars: the hidden icons (behind the arrow), the icons shown on
+/// the taskbar, then Windows' own (network, sound, power). Windows 11 has none of these.
+fn tray_toolbars() -> Vec<(HWND, bool)> {
+    let mut all = Vec::new();
+    if let Some(overflow) = find_child(None, None, w!("NotifyIconOverflowWindow"))
+        && let Some(bar) = find_child(Some(overflow), None, w!("ToolbarWindow32"))
+    {
+        all.push((bar, false));
+    }
+    let Some(tray) = find_child(None, None, w!("Shell_TrayWnd")) else {
+        return all;
+    };
+    let Some(notify) = find_child(Some(tray), None, w!("TrayNotifyWnd")) else {
+        return all;
+    };
+    if let Some(pager) = find_child(Some(notify), None, w!("SysPager"))
+        && let Some(bar) = find_child(Some(pager), None, w!("ToolbarWindow32"))
+    {
+        all.push((bar, false));
+    }
+    let mut after = None;
+    while let Some(bar) = find_child(Some(notify), after, w!("ToolbarWindow32")) {
+        all.push((bar, true));
+        after = Some(bar);
+    }
+    all
+}
+
+fn send(hwnd: HWND, msg: u32, wparam: usize, lparam: isize) -> Option<usize> {
+    let mut result = 0usize;
+    // SAFETY: a message to a window, with a timeout so a hung Explorer doesn't hang SH.
+    let ok = unsafe {
+        windows::Win32::UI::WindowsAndMessaging::SendMessageTimeoutW(
+            hwnd,
+            msg,
+            windows::Win32::Foundation::WPARAM(wparam),
+            LPARAM(lparam),
+            windows::Win32::UI::WindowsAndMessaging::SMTO_ABORTIFHUNG,
+            500,
+            Some(&raw mut result),
+        )
+    };
+    (ok.0 != 0).then_some(result)
+}
+
+/// Memory in the process that owns a toolbar (Explorer), where the toolbar can write what it
+/// is asked; freed on drop.
+struct Remote {
+    process: windows::Win32::Foundation::HANDLE,
+    at: *mut core::ffi::c_void,
+}
+
+impl Remote {
+    fn of(toolbar: HWND) -> Option<Self> {
+        use windows::Win32::System::Memory::{
+            MEM_COMMIT, MEM_RESERVE, PAGE_READWRITE, VirtualAllocEx,
+        };
+        use windows::Win32::System::Threading::{
+            PROCESS_VM_OPERATION, PROCESS_VM_READ, PROCESS_VM_WRITE,
+        };
+        let mut pid = 0u32;
+        // SAFETY: toolbar is a window handle; pid is a valid out pointer.
+        unsafe { GetWindowThreadProcessId(toolbar, Some(&raw mut pid)) };
+        // SAFETY: opening Explorer for reading what its toolbar writes; closed on drop.
+        let process = unsafe {
+            OpenProcess(
+                PROCESS_VM_OPERATION | PROCESS_VM_READ | PROCESS_VM_WRITE,
+                false,
+                pid,
+            )
+        }
+        .ok()?;
+        // SAFETY: memory asked for in that process, freed on drop.
+        let at = unsafe {
+            VirtualAllocEx(
+                process,
+                None,
+                REMOTE_SIZE,
+                MEM_COMMIT | MEM_RESERVE,
+                PAGE_READWRITE,
+            )
+        };
+        if at.is_null() {
+            // SAFETY: opened above, not used after.
+            let _ = unsafe { CloseHandle(process) };
+            return None;
+        }
+        Some(Self { process, at })
+    }
+
+    fn address(&self, offset: usize) -> isize {
+        self.at as isize + offset as isize
+    }
+
+    fn read(&self, address: usize, out: &mut [u8]) -> bool {
+        // SAFETY: out is writable for its length; a bad address makes the call fail.
+        unsafe {
+            windows::Win32::System::Diagnostics::Debug::ReadProcessMemory(
+                self.process,
+                address as *const core::ffi::c_void,
+                out.as_mut_ptr().cast(),
+                out.len(),
+                None,
+            )
+        }
+        .is_ok()
+    }
+}
+
+impl Drop for Remote {
+    fn drop(&mut self) {
+        use windows::Win32::System::Memory::{MEM_RELEASE, VirtualFreeEx};
+        // SAFETY: allocated in `of`, in this process handle; not used after.
+        unsafe {
+            let _ = VirtualFreeEx(self.process, self.at, 0, MEM_RELEASE);
+            let _ = CloseHandle(self.process);
+        }
+    }
+}
+
+fn u64_at(buf: &[u8], at: usize) -> u64 {
+    buf.get(at..at + 8)
+        .and_then(|b| b.try_into().ok())
+        .map_or(0, u64::from_le_bytes)
+}
+
+fn i32_at(buf: &[u8], at: usize) -> i32 {
+    buf.get(at..at + 4)
+        .and_then(|b| b.try_into().ok())
+        .map_or(0, i32::from_le_bytes)
+}
+
+/// The notification area's icons (Windows 10), hidden ones first, Windows' own last; none on
+/// Windows 11.
+pub fn tray_icons() -> Vec<TrayIcon> {
+    let mut icons = Vec::new();
+    for (toolbar, system) in tray_toolbars() {
+        let Some(count) = send(toolbar, TB_BUTTONCOUNT, 0, 0) else {
+            continue;
+        };
+        let Some(remote) = Remote::of(toolbar) else {
+            continue;
+        };
+        for index in 0..count.min(64) {
+            // TBBUTTON (64-bit): iBitmap, idCommand, fsState, fsStyle, 6 reserved, dwData, iString.
+            let mut button = [0u8; 32];
+            if send(toolbar, TB_GETBUTTON, index, remote.address(0)) != Some(1)
+                || !remote.read(remote.address(0) as usize, &mut button)
+            {
+                continue;
+            }
+            let command = i32_at(&button, 4);
+            if button[8] & TBSTATE_HIDDEN != 0 {
+                continue;
+            }
+            // The tray's data for the button: the program's window, its icon's id, its message,
+            // two reserved words, then the icon.
+            let data = u64_at(&button, 16);
+            let mut tray = [0u8; 32];
+            if data == 0 || !remote.read(data as usize, &mut tray) {
+                continue;
+            }
+            let icon = u64_at(&tray, 24) as isize;
+            if icon == 0 {
+                continue;
+            }
+            let tip = send(
+                toolbar,
+                TB_GETBUTTONTEXTW,
+                command as usize,
+                remote.address(TEXT_AT),
+            )
+            .filter(|&len| len > 0 && len < (REMOTE_SIZE - TEXT_AT) / 2)
+            .map(|len| {
+                let mut text = vec![0u8; len * 2];
+                if !remote.read(remote.address(TEXT_AT) as usize, &mut text) {
+                    return String::new();
+                }
+                let units: Vec<u16> = text
+                    .chunks_exact(2)
+                    .map(|c| u16::from_le_bytes([c[0], c[1]]))
+                    .collect();
+                String::from_utf16_lossy(&units)
+            })
+            .unwrap_or_default();
+            icons.push(TrayIcon {
+                toolbar: toolbar.0 as isize,
+                command,
+                icon,
+                tip,
+                system,
+            });
+        }
+    }
+    icons
+}
+
+/// Clicks a notification area icon as the mouse would on the taskbar: the click goes to the
+/// toolbar at the icon's place, and Explorer passes it on to the program the way the program
+/// asked for (its menu, its window, Windows' own panels).
+pub fn click_tray(toolbar: isize, command: i32, click: TrayClick) {
+    use windows::Win32::Foundation::WPARAM;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        PostMessageW, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_RBUTTONDOWN,
+        WM_RBUTTONUP,
+    };
+    const MK_LBUTTON: usize = 0x0001;
+    const MK_RBUTTON: usize = 0x0002;
+    let bar = hwnd(toolbar);
+    let Some(index) = send(bar, TB_COMMANDTOINDEX, command as usize, 0) else {
+        return;
+    };
+    let Some(remote) = Remote::of(bar) else {
+        return;
+    };
+    let mut rect = [0u8; 16];
+    if send(bar, TB_GETITEMRECT, index, remote.address(0)) != Some(1)
+        || !remote.read(remote.address(0) as usize, &mut rect)
+    {
+        return;
+    }
+    let (left, top, right, bottom) = (
+        i32_at(&rect, 0),
+        i32_at(&rect, 4),
+        i32_at(&rect, 8),
+        i32_at(&rect, 12),
+    );
+    let (x, y) = ((left + right) / 2, (top + bottom) / 2);
+    let at = LPARAM(((y & 0xFFFF) << 16 | (x & 0xFFFF)) as isize);
+    let post = |msg: u32, keys: usize| {
+        // SAFETY: posting a message to a window; a window gone makes it fail, ignored.
+        let _ = unsafe { PostMessageW(Some(bar), msg, WPARAM(keys), at) };
+    };
+    post(WM_MOUSEMOVE, 0);
+    match click {
+        TrayClick::Left => {
+            post(WM_LBUTTONDOWN, MK_LBUTTON);
+            post(WM_LBUTTONUP, 0);
+        }
+        TrayClick::Double => {
+            post(WM_LBUTTONDOWN, MK_LBUTTON);
+            post(WM_LBUTTONUP, 0);
+            post(WM_LBUTTONDBLCLK, MK_LBUTTON);
+            post(WM_LBUTTONUP, 0);
+        }
+        TrayClick::Right => {
+            post(WM_RBUTTONDOWN, MK_RBUTTON);
+            post(WM_RBUTTONUP, 0);
+        }
+    }
+}
+
+/// The taskbar clock's click (Windows 10: the calendar), or Windows 11's notifications.
+pub fn open_calendar() {
+    use windows::Win32::Foundation::WPARAM;
+    use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_LBUTTONDOWN, WM_LBUTTONUP};
+    let clock = find_child(None, None, w!("Shell_TrayWnd"))
+        .and_then(|tray| find_child(Some(tray), None, w!("TrayNotifyWnd")))
+        .and_then(|notify| find_child(Some(notify), None, w!("TrayClockWClass")));
+    match clock {
+        Some(clock) => {
+            let at = LPARAM((8 << 16) | 8);
+            // SAFETY: posting messages to a window; a window gone makes them fail, ignored.
+            unsafe {
+                let _ = PostMessageW(Some(clock), WM_LBUTTONDOWN, WPARAM(1), at);
+                let _ = PostMessageW(Some(clock), WM_LBUTTONUP, WPARAM(0), at);
+            }
+        }
+        None => open_panel(false),
+    }
+}
