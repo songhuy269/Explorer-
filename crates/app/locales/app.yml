@@ -988,6 +988,38 @@ sidebar.split_with_active:
   es: "Mostrar junto a la pestaña actual"
   pt-BR: "Mostrar ao lado da aba atual"
   ja: "現在のタブの横に表示"
+sys.unpin:
+  en: "Unpin from the title bar"
+  zh-TW: "從標題列取消釘選"
+  zh-CN: "从标题栏取消固定"
+  de: "Von der Titelleiste lösen"
+  es: "Desanclar de la barra de título"
+  pt-BR: "Desafixar da barra de título"
+  ja: "タイトル バーからピン留めを外す"
+sys.pin:
+  en: "Pin to the title bar"
+  zh-TW: "釘選到標題列"
+  zh-CN: "固定到标题栏"
+  de: "An die Titelleiste anheften"
+  es: "Anclar a la barra de título"
+  pt-BR: "Fixar na barra de título"
+  ja: "タイトル バーにピン留め"
+sys.close_window:
+  en: "Close window"
+  zh-TW: "關閉視窗"
+  zh-CN: "关闭窗口"
+  de: "Fenster schließen"
+  es: "Cerrar ventana"
+  pt-BR: "Fechar janela"
+  ja: "ウィンドウを閉じる"
+sys.close_windows:
+  en: "Close all windows"
+  zh-TW: "關閉所有視窗"
+  zh-CN: "关闭所有窗口"
+  de: "Alle Fenster schließen"
+  es: "Cerrar todas las ventanas"
+  pt-BR: "Fechar todas as janelas"
+  ja: "すべてのウィンドウを閉じる"
 sel.count:
   en: "%{count} selected"
   zh-TW: 已選取 %{count} 個

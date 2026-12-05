@@ -467,7 +467,7 @@ thread_local! {
 /// that moved is put back, or it would cover SH's tab strip and take its clicks.
 unsafe extern "system" fn on_guard(
     _: HWINEVENTHOOK,
-    _: u32,
+    event: u32,
     hwnd: HWND,
     object: i32,
     _: i32,
@@ -479,6 +479,9 @@ unsafe extern "system" fn on_guard(
     }
     let raw = hwnd.0 as isize;
     let Some(docked) = DOCKED.with_borrow(|d| d.get(&raw).copied()) else {
+        if event == EVENT_OBJECT_SHOW {
+            raise_if_from_docked(hwnd);
+        }
         return;
     };
     match docked.at {
@@ -755,6 +758,83 @@ pub fn alive(child: isize) -> bool {
 /// The window is no longer docked here.
 fn forget(child: isize) {
     DOCKED.with_borrow_mut(|d| d.remove(&child));
+}
+
+thread_local! {
+    /// SH: programs whose docked window was just closed from SH, with when: a question they
+    /// ask before closing ("Close all tabs?") comes to the front too (UI thread).
+    static CLOSING: RefCell<Vec<(u32, std::time::Instant)>> = const { RefCell::new(Vec::new()) };
+}
+
+fn pid_of(window: HWND) -> u32 {
+    let mut pid = 0u32;
+    // SAFETY: window is a window handle; pid is a valid out pointer.
+    unsafe { GetWindowThreadProcessId(window, Some(&raw mut pid)) };
+    pid
+}
+
+/// SH: a window that a docked program shows on its own, unowned (a question before closing
+/// several tabs, a window a page opens), comes in front of SH and takes the keyboard; it was
+/// left behind SH's window, out of sight. Not while SH waits for a window to dock.
+fn raise_if_from_docked(window: HWND) {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        HWND_NOTOPMOST, HWND_TOPMOST, SetForegroundWindow,
+    };
+    if WATCH.with_borrow(Option::is_some) {
+        return;
+    }
+    let pid = pid_of(window);
+    let docked = DOCKED.with_borrow(|d| d.keys().any(|&k| pid_of(hwnd(k)) == pid));
+    let closing = CLOSING.with_borrow_mut(|c| {
+        c.retain(|(_, at)| at.elapsed() < std::time::Duration::from_secs(60));
+        c.iter().any(|(p, _)| *p == pid)
+    });
+    if pid == 0 || !(docked || closing) {
+        return;
+    }
+    let mut rect = RECT::default();
+    // SAFETY: plain queries and window calls on a handle the hook named.
+    unsafe {
+        let style = GetWindowLongPtrW(window, GWL_STYLE);
+        let ex = GetWindowLongPtrW(window, GWL_EXSTYLE);
+        if style & WS_CHILD.0 as isize != 0
+            || ex & WS_EX_TOOLWINDOW.0 as isize != 0
+            || GetWindow(window, GW_OWNER).is_ok()
+            || !IsWindowVisible(window).as_bool()
+            || GetWindowRect(window, &raw mut rect).is_err()
+            || rect.right - rect.left < 120
+            || rect.bottom - rect.top < 60
+        {
+            return;
+        }
+        let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
+        let _ = SetWindowPos(window, Some(HWND_TOPMOST), 0, 0, 0, 0, flags);
+        let _ = SetWindowPos(window, Some(HWND_NOTOPMOST), 0, 0, 0, 0, flags);
+        let _ = SetForegroundWindow(window);
+    }
+}
+
+/// SH: closes a docked window (Brave's) the way its own close button would, as a window of its
+/// own again, where it was: if it asks first ("Close all tabs?"), the question shows in front,
+/// and a "No" leaves the window on the desktop instead of hidden.
+pub fn close_to_desktop(child: isize, styles: Styles) {
+    let window = hwnd(child);
+    let mut at = RECT::default();
+    // SAFETY: a plain query on a handle; a window gone makes it fail.
+    let placed = unsafe { GetWindowRect(window, &raw mut at) }.is_ok();
+    let pid = pid_of(window);
+    CLOSING.with_borrow_mut(|c| c.push((pid, std::time::Instant::now())));
+    let size = if placed {
+        (at.left, at.top, at.right - at.left, at.bottom - at.top)
+    } else {
+        (120, 120, 1280, 860)
+    };
+    undock(child, styles, size);
+    // SAFETY: plain window calls; SH is in front, so it may hand the front to the window.
+    unsafe {
+        let _ = windows::Win32::UI::WindowsAndMessaging::SetForegroundWindow(window);
+        let _ = PostMessageW(Some(window), WM_CLOSE, WPARAM(0), LPARAM(0));
+    }
 }
 
 /// Asks the docked window to close, as its close button would.

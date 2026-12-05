@@ -31,8 +31,8 @@ const FIND_EVERY: Duration = Duration::from_millis(40);
 #[cfg(windows)]
 mod dock {
     pub(crate) use arke_platform::windows::brave_dock::{
-        DockApp, Styles, alive, app_windows, close, dock, main_window, new_window,
-        open_admin_powershell, place, undock, unwatch, wake, watch,
+        DockApp, Styles, alive, app_windows, close, close_to_desktop, dock, main_window,
+        new_window, open_admin_powershell, place, undock, unwatch, wake, watch,
     };
 }
 #[cfg(not(windows))]
@@ -84,6 +84,7 @@ mod dock {
     }
     pub(super) fn close(_: isize) {}
     pub(super) fn wake(_: isize) {}
+    pub(super) fn close_to_desktop(_: isize, _: Styles) {}
 }
 
 pub(super) use dock::DockApp;
@@ -201,8 +202,13 @@ impl Drop for BrowserView {
     /// The tab closed (or the window): Brave's window closes; Claude's goes back to the desktop.
     fn drop(&mut self) {
         if let Dock::Docked(window) = self.dock.get() {
-            match (self.app.own_window(), self.styles.get()) {
-                (false, Some(styles)) => dock::undock(window, styles, GIVEN_BACK_AT),
+            match (self.app, self.styles.get()) {
+                // SH: Brave closes as a window of its own, so a question it asks first
+                // ("Close all tabs?") shows in front.
+                (DockApp::Brave, Some(styles)) => dock::close_to_desktop(window, styles),
+                (app, Some(styles)) if !app.own_window() => {
+                    dock::undock(window, styles, GIVEN_BACK_AT);
+                }
                 _ => dock::close(window),
             }
         }

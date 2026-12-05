@@ -324,6 +324,27 @@ fn arguments_of(link: &IShellLinkW) -> String {
     String::from_utf16_lossy(&buf[..len])
 }
 
+/// SH: the file the shortcut at `path` starts (`None`: not a shortcut to a file). Initializes
+/// COM on the calling thread (a background one).
+pub fn shortcut_target(path: &Path) -> Option<PathBuf> {
+    use windows::Win32::System::Com::{
+        CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx,
+        IPersistFile, STGM_READ,
+    };
+    use windows::Win32::UI::Shell::ShellLink;
+    use windows::core::Interface as _;
+    // SAFETY: COM on this thread, as an apartment; already initialized is fine.
+    let _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+    // SAFETY: ShellLink is a built-in Windows component.
+    let link: IShellLinkW =
+        unsafe { CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER) }.ok()?;
+    let file: IPersistFile = link.cast().ok()?;
+    let path_w = wide(path.as_os_str());
+    // SAFETY: a COM call on the link; path_w is NUL-terminated and outlives it.
+    unsafe { file.Load(PCWSTR(path_w.as_ptr()), STGM_READ) }.ok()?;
+    target_of(&link)
+}
+
 /// The file a shortcut starts, `None` when it starts no file (a shell item, a URL).
 fn target_of(link: &IShellLinkW) -> Option<PathBuf> {
     let mut buf = vec![0u16; 32_768];

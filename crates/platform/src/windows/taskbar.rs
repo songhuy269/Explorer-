@@ -160,6 +160,7 @@ fn process_exe(pid: u32) -> Option<PathBuf> {
 /// is the front window already, minimizes.
 pub fn activate(raw: isize) {
     let hwnd = hwnd(raw);
+    allow_front();
     // SAFETY: plain window calls on a handle; a window gone makes them fail, ignored.
     unsafe {
         if IsIconic(hwnd).as_bool() {
@@ -556,6 +557,9 @@ pub fn click_tray(toolbar: isize, command: i32, click: TrayClick) {
     let Some(index) = send(bar, TB_COMMANDTOINDEX, command as usize, 0) else {
         return;
     };
+    // The program (or Windows' panel) takes the front for its menu or panel, so a click
+    // elsewhere closes the menu again.
+    allow_front();
     let Some(remote) = Remote::of(bar) else {
         return;
     };
@@ -603,6 +607,7 @@ pub fn open_calendar() {
     let clock = find_child(None, None, w!("Shell_TrayWnd"))
         .and_then(|tray| find_child(Some(tray), None, w!("TrayNotifyWnd")))
         .and_then(|notify| find_child(Some(notify), None, w!("TrayClockWClass")));
+    allow_front();
     match clock {
         Some(clock) => {
             let at = LPARAM((8 << 16) | 8);
@@ -613,5 +618,81 @@ pub fn open_calendar() {
             }
         }
         None => open_panel(false),
+    }
+}
+
+/// SH is in front (the user just clicked it): any program may take the front next, for the
+/// menu, window or panel the click opens.
+fn allow_front() {
+    use windows::Win32::UI::WindowsAndMessaging::{ASFW_ANY, AllowSetForegroundWindow};
+    // SAFETY: a plain call; refused when SH isn't in front, which changes nothing.
+    let _ = unsafe { AllowSetForegroundWindow(ASFW_ANY) };
+}
+
+/// Opens a pinned file or program (a shortcut, an exe) as a double click on the desktop would.
+pub fn launch(path: &std::path::Path) {
+    use windows::core::HSTRING;
+    allow_front();
+    let file = HSTRING::from(path.as_os_str());
+    let dir = path.parent().map(|d| HSTRING::from(d.as_os_str()));
+    // SAFETY: plain shell call; the strings outlive it.
+    let _ = unsafe {
+        ShellExecuteW(
+            None,
+            w!("open"),
+            &file,
+            PCWSTR::null(),
+            dir.as_ref().map_or(PCWSTR::null(), |d| PCWSTR(d.as_ptr())),
+            SW_SHOWNORMAL,
+        )
+    };
+}
+
+/// Asks a window to close, as its close button would.
+pub fn close_window(raw: isize) {
+    use windows::Win32::Foundation::WPARAM;
+    use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_CLOSE};
+    allow_front();
+    // SAFETY: posting a message to a window; a window gone makes it fail, ignored.
+    let _ = unsafe { PostMessageW(Some(hwnd(raw)), WM_CLOSE, WPARAM(0), LPARAM(0)) };
+}
+
+/// Windows' own menu at the pointer, with `items` (`None`: a separator); the index of the item
+/// chosen, if one was. Waits until the menu closes.
+pub fn popup_menu(items: &[Option<String>]) -> Option<usize> {
+    use windows::Win32::Foundation::POINT;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        AppendMenuW, CreatePopupMenu, DestroyMenu, GetCursorPos, MF_SEPARATOR, MF_STRING,
+        TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenuEx,
+    };
+    use windows::core::HSTRING;
+    // SAFETY: a menu made, shown and destroyed here; the strings outlive the calls.
+    unsafe {
+        let menu = CreatePopupMenu().ok()?;
+        for (ix, item) in items.iter().enumerate() {
+            let _ = match item {
+                Some(text) => {
+                    let text = HSTRING::from(text.as_str());
+                    AppendMenuW(menu, MF_STRING, ix + 1, &text)
+                }
+                None => AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null()),
+            };
+        }
+        let mut at = POINT::default();
+        let _ = GetCursorPos(&raw mut at);
+        let owner = GetForegroundWindow();
+        let chosen = TrackPopupMenuEx(
+            menu,
+            TPM_RETURNCMD.0 | TPM_RIGHTBUTTON.0,
+            at.x,
+            at.y,
+            owner,
+            None,
+        );
+        let _ = DestroyMenu(menu);
+        usize::try_from(chosen.0)
+            .ok()
+            .filter(|&c| c > 0)
+            .map(|c| c - 1)
     }
 }
