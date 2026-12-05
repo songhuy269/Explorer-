@@ -44,6 +44,7 @@ pub mod redirection_guard;
 pub mod registry;
 pub mod shell_drop;
 pub mod takeover;
+pub mod taskbar;
 pub mod text;
 pub mod tray;
 pub mod video;

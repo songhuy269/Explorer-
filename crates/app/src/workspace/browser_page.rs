@@ -32,7 +32,7 @@ const FIND_EVERY: Duration = Duration::from_millis(40);
 mod dock {
     pub(crate) use arke_platform::windows::brave_dock::{
         DockApp, Styles, alive, app_windows, close, dock, main_window, new_window,
-        open_admin_powershell, place, undock, unwatch, watch,
+        open_admin_powershell, place, undock, unwatch, wake, watch,
     };
 }
 #[cfg(not(windows))]
@@ -83,6 +83,7 @@ mod dock {
         false
     }
     pub(super) fn close(_: isize) {}
+    pub(super) fn wake(_: isize) {}
 }
 
 pub(super) use dock::DockApp;
@@ -215,8 +216,33 @@ impl Workspace {
     }
 
     /// Whether the active tab shows a program page.
+    /// In a split tab the program shows in its own pane instead (SH), beside the others.
     pub(super) fn browser_open(&self) -> bool {
-        self.pages.browsers.iter().any(|p| self.shows(&p.owner))
+        !self.tabs.get(self.active).is_some_and(super::Tab::is_split)
+            && self.pages.browsers.iter().any(|p| self.shows(&p.owner))
+    }
+
+    /// The program page over the pane `view`, if one is.
+    pub(super) fn dock_over(&self, view: gpui::EntityId) -> Option<&BrowserView> {
+        self.pages.browsers.iter().find(|p| p.owner.view == view)
+    }
+
+    /// Whether the page's window is on show: its pane is in the active tab, which shows panes
+    /// (not a page over the whole area), and nothing SH draws is over it.
+    fn dock_visible(&self, owner: &super::pages::Owner) -> bool {
+        if self.overlay_open() {
+            return false;
+        }
+        let Some(tab) = self.tabs.get(self.active) else {
+            return false;
+        };
+        if !tab.panes.iter().any(|p| p.view.entity_id() == owner.view) {
+            return false;
+        }
+        if !tab.is_split() {
+            return true;
+        }
+        !(self.home_open() || self.settings_open() || self.recycle_open() || self.whats_new_open())
     }
 
     /// The Brave button: opens a new tab with Brave in it.
@@ -305,6 +331,8 @@ impl Workspace {
             .browsers
             .iter()
             .find(|p| self.tab_of(&p.owner) == Some(ix))
+            // A program in one pane of a split tab isn't the tab's page (SH).
+            .filter(|_| !self.tabs.get(ix).is_some_and(super::Tab::is_split))
             .map(|p| p.app)
     }
 
@@ -317,8 +345,22 @@ impl Workspace {
 
     /// Before each frame: pages not shown, or under an overlay ([`Self::overlay_open`]), hide
     /// their window; a window the user closed from inside leaves its page saying so.
-    pub(super) fn sync_browsers(&self) {
-        let overlay = self.overlay_open();
+    pub(super) fn sync_browsers(&mut self) {
+        // SH: a page whose tab or pane closed goes, and its window with it (Brave's closes,
+        // Claude's goes back to the desktop).
+        if self
+            .pages
+            .browsers
+            .iter()
+            .any(|p| self.tab_of(&p.owner).is_none())
+        {
+            let pages = std::mem::take(&mut self.pages.browsers);
+            let (keep, gone): (Vec<_>, Vec<_>) = pages
+                .into_iter()
+                .partition(|p| self.tab_of(&p.owner).is_some());
+            self.pages.browsers = keep;
+            drop(gone);
+        }
         for page in &self.pages.browsers {
             if let Dock::Docked(w) = page.dock.get()
                 && !dock::alive(w)
@@ -326,15 +368,46 @@ impl Workspace {
                 page.dock.set(Dock::Closed);
                 continue;
             }
-            if overlay || !self.shows(&page.owner) {
+            if !self.dock_visible(&page.owner) {
                 page.hide();
             }
         }
     }
 
-    /// Opens the active tab's program again in its place (after it closed or didn't show).
-    fn reopen_dock(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let here = self.active_view().entity_id();
+    /// SH: the page's "show again" button: a window that shows nothing is woken (shown,
+    /// resized and redrawn); Claude, ChatGPT and Zalo are also started again, which makes the
+    /// running program show its window itself. A page without its window opens it again.
+    fn refresh_dock(&mut self, view: gpui::EntityId, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(page) = self.dock_over(view) else {
+            return;
+        };
+        let app = page.app;
+        match page.dock.get() {
+            Dock::Docked(handle) if dock::alive(handle) => {
+                page.shown.set(false);
+                dock::wake(handle);
+                if !app.own_window() {
+                    cx.background_executor()
+                        .spawn(async move {
+                            let _ = app.launch(None);
+                        })
+                        .detach();
+                }
+                cx.notify();
+            }
+            Dock::Opening => {}
+            _ => self.reopen_dock_of(view, window, cx),
+        }
+    }
+
+    /// Opens the program of the page over the pane `here` again in its place (after it closed
+    /// or didn't show).
+    fn reopen_dock_of(
+        &mut self,
+        here: gpui::EntityId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(ix) = self
             .pages
             .browsers
@@ -428,14 +501,19 @@ impl Workspace {
         .detach();
     }
 
-    /// The program page for the content area, or `None` when the active tab has none.
+    /// The program page for the content area, or `None` when the active tab has none (or is
+    /// split: each pane draws its own, [`Self::render_dock_pane`]).
     pub(super) fn render_browser_page(
         &self,
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
+        if !self.browser_open() {
+            return None;
+        }
         let page = self.pages.browsers.iter().find(|p| self.shows(&p.owner))?;
         let name = app_name(page.app);
+        let view = page.owner.view;
         let top_bar = div()
             .h(theme::h_bar())
             .flex_none()
@@ -458,10 +536,113 @@ impl Workspace {
                     )
                     .child(div().font_weight(theme::FW_STRONG).child(name)),
             )
+            .child(self.refresh_button(view, page.app, cx))
             .child(super::drag_area("browser-drag", cx).flex_1().h_full())
+            .children(crate::sys_strip::strip(cx))
             .child(crate::explorer::caption_buttons(window));
-        let body: AnyElement = match page.dock.get() {
-            Dock::Docked(handle) if !self.overlay_open() => {
+        let body = self.dock_body(page, cx);
+        Some(
+            div()
+                .id("browser-page")
+                .flex_1()
+                .min_w_0()
+                .h_full()
+                .flex()
+                .flex_col()
+                .child(top_bar)
+                .children(self.tab_strip_under_bar(window, cx))
+                .child(paper(body).mr(theme::paper_gap()))
+                .into_any_element(),
+        )
+    }
+
+    /// SH: a program in one pane of a split tab: a bar with its name and buttons (a press there
+    /// makes the pane the active one), and its window on the pane's paper.
+    pub(super) fn render_dock_pane(
+        &self,
+        tab_ix: usize,
+        pane_ix: usize,
+        view: gpui::EntityId,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let page = self.dock_over(view)?;
+        let name = app_name(page.app);
+        let active = self
+            .tabs
+            .get(tab_ix)
+            .is_some_and(|t| t.active_pane == pane_ix);
+        let bar = div()
+            .id(("dock-pane-bar", pane_ix))
+            .h(theme::h_ctl() + theme::s_8())
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap(theme::s_4())
+            .px(theme::s_8())
+            .child(
+                svg()
+                    .path(app_icon(page.app).path())
+                    .size(theme::icon())
+                    .text_color(if active {
+                        theme::signal()
+                    } else {
+                        theme::text_muted()
+                    }),
+            )
+            .child(div().font_weight(theme::FW_STRONG).child(name))
+            .child(self.refresh_button(view, page.app, cx))
+            .child(div().flex_1())
+            .child(
+                dock_button_look(("dock-pane-close", pane_ix), Icon::Close)
+                    .tooltip(super::tooltip(t!("sidebar.close_side").to_string()))
+                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                        cx.stop_propagation();
+                        this.activate_pane(tab_ix, pane_ix, window, cx);
+                        this.close_side(tab_ix, window, cx);
+                    })),
+            )
+            .on_mouse_down(
+                gpui::MouseButton::Left,
+                cx.listener(move |this, _, window, cx| {
+                    this.activate_pane(tab_ix, pane_ix, window, cx);
+                }),
+            );
+        let body = self.dock_body(page, cx);
+        Some(
+            div()
+                .size_full()
+                .flex()
+                .flex_col()
+                .child(bar)
+                .child(paper(body))
+                .into_any_element(),
+        )
+    }
+
+    /// The "show again" button beside a program's name.
+    fn refresh_button(
+        &self,
+        view: gpui::EntityId,
+        app: DockApp,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        dock_button_look(("dock-refresh", view.as_u64()), Icon::Refresh)
+            .tooltip(super::tooltip(
+                t!("browser.refresh", app = app_name(app)).to_string(),
+            ))
+            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                cx.stop_propagation();
+                this.refresh_dock(view, window, cx);
+            }))
+    }
+
+    /// What a program page's paper holds: the docked window's place, or a line saying where
+    /// the window is.
+    fn dock_body(&self, page: &BrowserView, cx: &mut Context<Self>) -> AnyElement {
+        let name = app_name(page.app);
+        let view = page.owner.view;
+        match page.dock.get() {
+            Dock::Docked(handle) if self.dock_visible(&page.owner) => {
                 let shown = Rc::clone(&page.shown);
                 // Hands the paper's place to the docked window, in the window's physical pixels,
                 // on every frame: it may have been moved (its own maximize button, a drag of its
@@ -486,54 +667,74 @@ impl Workspace {
             }
             // Under an overlay: the paper stays empty until it closes.
             Dock::Docked(_) => div().size_full().into_any_element(),
-            Dock::Opening => message(t!("browser.opening", app = name).into_owned(), None, cx),
-            Dock::NotInstalled => {
-                message(t!("browser.no_brave", app = name).into_owned(), None, cx)
-            }
+            Dock::Opening => message(
+                t!("browser.opening", app = name).into_owned(),
+                None,
+                view,
+                cx,
+            ),
+            Dock::NotInstalled => message(
+                t!("browser.no_brave", app = name).into_owned(),
+                None,
+                view,
+                cx,
+            ),
             Dock::NotRunning => message(
                 t!("browser.start_first", app = name).into_owned(),
                 Some(t!("browser.try_again").into_owned()),
+                view,
                 cx,
             ),
             Dock::Failed => message(
                 t!("browser.failed", app = name).into_owned(),
                 Some(t!("browser.try_again").into_owned()),
+                view,
                 cx,
             ),
             Dock::Closed => message(
                 t!("browser.closed", app = name).into_owned(),
                 Some(t!("browser.open_again", app = name).into_owned()),
+                view,
                 cx,
             ),
-        };
-        Some(
-            div()
-                .id("browser-page")
-                .flex_1()
-                .min_w_0()
-                .h_full()
-                .flex()
-                .flex_col()
-                .child(top_bar)
-                .children(self.tab_strip_under_bar(window, cx))
-                .child(
-                    div()
-                        .relative()
-                        .flex()
-                        .flex_col()
-                        .flex_1()
-                        .min_h_0()
-                        .mr(theme::paper_gap())
-                        .mb(theme::paper_gap())
-                        .rounded(theme::r_paper())
-                        .bg(theme::paper())
-                        .shadow(theme::elev_2())
-                        .overflow_hidden()
-                        .child(body),
-                )
-                .into_any_element(),
-        )
+        }
     }
+}
+
+/// The paper a program's window sits on.
+fn paper(body: AnyElement) -> gpui::Div {
+    div()
+        .relative()
+        .flex()
+        .flex_col()
+        .flex_1()
+        .min_h_0()
+        .mb(theme::paper_gap())
+        .rounded(theme::r_paper())
+        .bg(theme::paper())
+        .shadow(theme::elev_2())
+        .overflow_hidden()
+        .child(body)
+}
+
+/// A small icon button of a program's bar (its look; the caller adds the click).
+fn dock_button_look(id: impl Into<gpui::ElementId>, icon: Icon) -> gpui::Stateful<gpui::Div> {
+    div()
+        .id(id)
+        .size(theme::h_ctl())
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .rounded(theme::r_8())
+        .cursor_pointer()
+        .hover(|s| s.bg(theme::wash_strong()))
+        .child(
+            svg()
+                .path(icon.path())
+                .size(theme::icon())
+                .text_color(theme::text_muted()),
+        )
 }
 
 /// Docks `found` into `parent` and records the outcome in the page's state.
@@ -548,7 +749,12 @@ fn take(found: isize, parent: isize, state: &Cell<Dock>, styles: &Cell<Option<do
 }
 
 /// A line of text in the middle of the page, with a button under it that opens the program again.
-fn message(text: String, button: Option<String>, cx: &mut Context<Workspace>) -> AnyElement {
+fn message(
+    text: String,
+    button: Option<String>,
+    view: gpui::EntityId,
+    cx: &mut Context<Workspace>,
+) -> AnyElement {
     div()
         .size_full()
         .flex()
@@ -571,8 +777,8 @@ fn message(text: String, button: Option<String>, cx: &mut Context<Workspace>) ->
                     .hover(|s| s.bg(theme::wash_strong()))
                     .text_color(theme::text())
                     .child(label)
-                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                        this.reopen_dock(window, cx);
+                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                        this.reopen_dock_of(view, window, cx);
                     })),
             )
         })

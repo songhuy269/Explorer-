@@ -215,6 +215,7 @@ impl Workspace {
                     |_: &ClickEvent, _: &mut Window, cx: &mut App| Self::set_recycle_pinned(true, cx),
                 ))
             })
+            .children(crate::sys_strip::strip(cx))
             .child(crate::explorer::caption_buttons(window));
         Some(
             div()

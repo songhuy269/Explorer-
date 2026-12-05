@@ -575,6 +575,7 @@ impl Workspace {
             .child(super::drag_area("home-drag", cx).flex_1().h_full())
             .children(search.map(crate::page_filter::title_slot))
             .child(super::drag_area("home-drag-end", cx).flex_1().h_full())
+            .children(crate::sys_strip::strip(cx))
             .child(crate::explorer::caption_buttons(window));
         Some(
             div()

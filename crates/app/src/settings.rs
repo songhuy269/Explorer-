@@ -899,6 +899,12 @@ pub(crate) struct Settings {
     /// SH: after files dragged out are dropped in another program (the Brave tab), the tab a
     /// drag rest brought forward stays in front; off, the tab the drag started from comes back.
     pub(crate) drop_out_stays: bool,
+    /// SH: the title bar shows the programs' windows, the clock and the taskbar button.
+    pub(crate) title_system: bool,
+    /// SH: the Windows taskbar is hidden by SH (hidden again at start).
+    pub(crate) taskbar_hidden: bool,
+    /// SH: whether the taskbar hid itself before SH hid it, to give it back as it was.
+    pub(crate) taskbar_autohide_before: bool,
     /// Sidebar sections collapsed to their heading. Before 0.8 only This PC could collapse
     /// (`this_pc_collapsed`, see [`Settings::migrate_this_pc_collapsed`]).
     #[serde(deserialize_with = "known_sections")]
@@ -1175,6 +1181,9 @@ impl Default for Settings {
             sidebar_recent: 20,
             confirm_close_tabs: true,
             drop_out_stays: true,
+            title_system: true,
+            taskbar_hidden: false,
+            taskbar_autohide_before: false,
             collapsed_sections: Vec::new(),
             hidden_sections: Vec::new(),
             font: String::new(),

@@ -104,7 +104,7 @@ impl Workspace {
     }
 
     /// Drops tab `from` on the right half of the content area: merges it with tab `into` as a split, `from` on the right.
-    fn merge_tabs(
+    pub(super) fn merge_tabs(
         &mut self,
         from: usize,
         into: usize,
@@ -155,7 +155,9 @@ impl Workspace {
         let shares = tab.shares();
         // Split view shows one preview for the tab, at its right end, following the active side.
         // Three panes leave it no room.
-        let shared = if pair && tab.view().read(cx).display.preview_pane {
+        // SH: nor when the active pane holds a program.
+        let program = self.dock_over(tab.view().entity_id()).is_some();
+        let shared = if pair && !program && tab.view().read(cx).display.preview_pane {
             let mins = [0, 1].map(|i| tab.panes[i].view.read(cx).bare_list_width());
             crate::explorer::shared_preview(
                 self.last_viewport_width,
@@ -276,17 +278,22 @@ impl Workspace {
         let shares = tab.shares();
         let last = tab.panes.len() - 1;
         let mut area = div().relative().flex().flex_1().min_h_0().w_full();
+        let tab_ix = self.active;
         for (ix, pane) in tab.panes.iter().enumerate() {
             let view = pane.view.clone();
             let id = view.entity_id();
+            // SH: a pane holding a program (Claude, Brave...) shows it instead of its folder.
+            let content = self
+                .render_dock_pane(tab_ix, ix, id, cx)
+                .unwrap_or_else(|| view.into_any_element());
             let boxed = if ix == last {
-                div().h_full().flex_1().min_w_0().child(view)
+                div().h_full().flex_1().min_w_0().child(content)
             } else {
                 div()
                     .h_full()
                     .w((self.panes_width_hint() - reserve) * shares[ix])
                     .flex_none()
-                    .child(view)
+                    .child(content)
             };
             area = area.child(self.slide_in(boxed, id, window));
             if ix < last {

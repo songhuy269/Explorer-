@@ -221,6 +221,10 @@ impl Workspace {
                 self.unsplit(ix, keep, window, cx);
             }
             SidebarAction::CloseSide(ix) => self.close_side(ix, window, cx),
+            SidebarAction::SplitWithActive(ix) => {
+                let into = self.active;
+                self.merge_tabs(ix, into, window, cx);
+            }
             SidebarAction::MapDrive => {
                 // Free drive letters (D to Z), derived from the drives already listed instead of asking the system.
                 let used: Vec<char> = self

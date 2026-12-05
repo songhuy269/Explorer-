@@ -111,6 +111,7 @@ mod shelf;
 mod shell;
 mod shell_host;
 mod spring;
+mod sys_strip;
 mod thumb_host;
 mod touch_hold;
 mod tray;
@@ -597,6 +598,8 @@ fn app_main(mut args: Args) {
             update_quiet::mark_resident(resident, background);
             cx.on_app_quit(|cx| {
                 update_quiet::on_quit(cx);
+                // SH: the taskbar SH hid comes back.
+                sys_strip::give_back_taskbar(cx);
                 platform::sys::before_quit();
                 // The process ends right after: the last lines (why it quit) go in the file first.
                 crashlog::flush(Duration::from_millis(200));

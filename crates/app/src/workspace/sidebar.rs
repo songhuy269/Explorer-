@@ -95,6 +95,8 @@ pub(super) enum SidebarAction {
     TogglePinTab(usize),
     ReopenClosedTab,
     Unsplit(usize),
+    /// SH: the tab goes beside the active one, as a pane of it (a program too).
+    SplitWithActive(usize),
     /// Close a split tab's active side (Ctrl+W).
     CloseSide(usize),
     /// Windows "Map network drive" dialog.

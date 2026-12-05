@@ -35,11 +35,12 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     EVENT_OBJECT_SHOW, EnumWindows, GW_OWNER, GWL_EXSTYLE, GWL_STYLE, GetClassNameW, GetWindow,
-    GetWindowLongPtrW, GetWindowTextLengthW, GetWindowThreadProcessId, HWND_TOP, IsWindow,
-    IsWindowVisible, OBJID_WINDOW, PostMessageW, SW_HIDE, SW_RESTORE, SWP_FRAMECHANGED,
-    SWP_HIDEWINDOW, SWP_NOACTIVATE, SWP_SHOWWINDOW, SetWindowLongPtrW, SetWindowPos, ShowWindow,
-    WINEVENT_OUTOFCONTEXT, WM_CLOSE, WS_CAPTION, WS_CHILD, WS_EX_APPWINDOW, WS_EX_TOOLWINDOW,
-    WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_POPUP, WS_SYSMENU, WS_THICKFRAME,
+    GetWindowLongPtrW, GetWindowTextLengthW, GetWindowThreadProcessId, HWND_TOP, IsIconic,
+    IsWindow, IsWindowVisible, OBJID_WINDOW, PostMessageW, SW_HIDE, SW_RESTORE, SW_SHOWNA,
+    SW_SHOWNOACTIVATE, SWP_FRAMECHANGED, SWP_HIDEWINDOW, SWP_NOACTIVATE, SWP_SHOWWINDOW,
+    SetWindowLongPtrW, SetWindowPos, ShowWindow, WINEVENT_OUTOFCONTEXT, WM_CLOSE, WS_CAPTION,
+    WS_CHILD, WS_EX_APPWINDOW, WS_EX_TOOLWINDOW, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_POPUP,
+    WS_SYSMENU, WS_THICKFRAME,
 };
 use windows::core::{BOOL, PWSTR};
 
@@ -569,17 +570,62 @@ fn put(child: isize, owner: isize, at: (i32, i32, i32, i32)) {
             && now.top == origin.y
             && now.right - now.left == w
             && now.bottom - now.top == h;
-        if there && IsWindowVisible(self::hwnd(child)).as_bool() {
+        let window = self::hwnd(child);
+        let visible = IsWindowVisible(window).as_bool();
+        let iconic = IsIconic(window).as_bool();
+        if there && visible && !iconic {
             return;
         }
+        // SH: minimized (Show desktop, the program's own minimize), it comes back first.
+        if iconic {
+            let _ = ShowWindow(window, SW_SHOWNOACTIVATE);
+        }
         let _ = SetWindowPos(
-            self::hwnd(child),
+            window,
             None,
             origin.x,
             origin.y,
             w,
             h,
-            SWP_NOACTIVATE | SWP_NOZORDER | SWP_SHOWWINDOW,
+            SWP_NOACTIVATE | SWP_NOZORDER,
+        );
+        // Shown with ShowWindow, not SetWindowPos: the program hears WM_SHOWWINDOW, which
+        // Chromium and Electron wait for before they paint again (a window shown without it
+        // stayed empty until the program showed it itself).
+        if !visible {
+            let _ = ShowWindow(window, SW_SHOWNA);
+            wake(child);
+        }
+    }
+}
+
+/// SH: gets a docked window drawing again when it shows nothing: it is shown, resized by a
+/// pixel and back (the program lays out and paints anew), and redrawn.
+pub fn wake(child: isize) {
+    let window = hwnd(child);
+    let mut now = RECT::default();
+    // SAFETY: plain window calls on a handle; a window gone makes them fail, ignored.
+    unsafe {
+        if !IsWindow(Some(window)).as_bool() {
+            return;
+        }
+        if IsIconic(window).as_bool() {
+            let _ = ShowWindow(window, SW_SHOWNOACTIVATE);
+        }
+        if GetWindowRect(window, &raw mut now).is_ok() {
+            let (w, h) = (now.right - now.left, now.bottom - now.top);
+            let flags = SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOMOVE;
+            let _ = SetWindowPos(window, None, 0, 0, w, (h - 1).max(1), flags);
+            let _ = SetWindowPos(window, None, 0, 0, w, h, flags);
+        }
+        let _ = windows::Win32::Graphics::Gdi::RedrawWindow(
+            Some(window),
+            None,
+            None,
+            windows::Win32::Graphics::Gdi::RDW_INVALIDATE
+                | windows::Win32::Graphics::Gdi::RDW_ALLCHILDREN
+                | windows::Win32::Graphics::Gdi::RDW_UPDATENOW
+                | windows::Win32::Graphics::Gdi::RDW_FRAME,
         );
     }
 }

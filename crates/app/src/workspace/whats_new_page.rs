@@ -754,6 +754,7 @@ impl Workspace {
                     ),
             )
             .child(super::drag_area("whats-new-drag", cx).flex_1().h_full())
+            .children(crate::sys_strip::strip(cx))
             .child(crate::explorer::caption_buttons(window));
         Some(
             div()

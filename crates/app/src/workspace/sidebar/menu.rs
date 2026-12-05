@@ -69,7 +69,7 @@ const fn menu_glyph(action: &SidebarAction) -> Option<Icon> {
         | A::CloseSide(_) => Icon::Close,
         A::DuplicateTab(_) => Icon::TabNew,
         A::ReopenClosedTab => Icon::Restore,
-        A::Unsplit(_) => Icon::Split,
+        A::Unsplit(_) | A::SplitWithActive(_) => Icon::Split,
         A::ShelfToHere { is_move: false } => Icon::Copy,
         A::ShelfToHere { is_move: true } => Icon::Cut,
         A::WindowMinimize => Icon::WinMin,
@@ -125,7 +125,7 @@ const fn menu_group(action: &SidebarAction) -> u8 {
         A::OpenTerminal(_) | A::OpenInExplorer(_) | A::CopyPath(_) | A::Properties(..) => 3,
         A::TogglePinTab(_) | A::DuplicateTab(_) => 4,
         A::CloseTab(_) | A::CloseOtherTabs(_) | A::CloseAllTabs | A::ReopenClosedTab => 5,
-        A::Unsplit(_) | A::CloseSide(_) => 6,
+        A::Unsplit(_) | A::CloseSide(_) | A::SplitWithActive(_) => 6,
         A::WindowMinimize | A::WindowMaximize | A::WindowRestore | A::WindowClose => 7,
         A::OpenSettings => 8,
         A::ShelfToHere { .. } => 9,
@@ -842,6 +842,19 @@ impl Workspace {
             items.push((
                 t!("sidebar.reopen_closed_tab").to_string().into(),
                 SidebarAction::ReopenClosedTab,
+            ));
+        }
+        // SH: another tab, not split, beside the active one, which has room for a pane.
+        if ix != self.active
+            && !split
+            && self
+                .tabs
+                .get(self.active)
+                .is_some_and(|t| t.panes.len() < crate::workspace::MAX_PANES)
+        {
+            items.push((
+                t!("sidebar.split_with_active").to_string().into(),
+                SidebarAction::SplitWithActive(ix),
             ));
         }
         if split {

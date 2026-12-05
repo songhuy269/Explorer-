@@ -932,6 +932,62 @@ ctx.split_fewer:
   es: Volver a dos paneles
   pt-BR: Voltar a dois painéis
   ja: 2 つのペインに戻す
+sys.hide_taskbar:
+  en: "Hide the Windows taskbar"
+  zh-TW: "隱藏 Windows 工作列"
+  zh-CN: "隐藏 Windows 任务栏"
+  de: "Windows-Taskleiste ausblenden"
+  es: "Ocultar la barra de tareas de Windows"
+  pt-BR: "Ocultar a barra de tarefas do Windows"
+  ja: "Windows のタスク バーを隠す"
+sys.show_taskbar:
+  en: "Show the Windows taskbar"
+  zh-TW: "顯示 Windows 工作列"
+  zh-CN: "显示 Windows 任务栏"
+  de: "Windows-Taskleiste anzeigen"
+  es: "Mostrar la barra de tareas de Windows"
+  pt-BR: "Mostrar a barra de tarefas do Windows"
+  ja: "Windows のタスク バーを表示"
+sys.quick_settings:
+  en: "Network, sound and quick settings"
+  zh-TW: "網路、音效與快速設定"
+  zh-CN: "网络、声音和快速设置"
+  de: "Netzwerk, Ton und Schnelleinstellungen"
+  es: "Red, sonido y configuración rápida"
+  pt-BR: "Rede, som e configurações rápidas"
+  ja: "ネットワーク、サウンド、クイック設定"
+sys.calendar:
+  en: "Calendar and notifications"
+  zh-TW: "行事曆與通知"
+  zh-CN: "日历和通知"
+  de: "Kalender und Benachrichtigungen"
+  es: "Calendario y notificaciones"
+  pt-BR: "Calendário e notificações"
+  ja: "カレンダーと通知"
+settings.title_system:
+  en: "Clock, open programs and taskbar button in the title bar"
+  zh-TW: "標題列顯示時鐘、執行中的程式與工作列按鈕"
+  zh-CN: "标题栏显示时钟、运行中的程序和任务栏按钮"
+  de: "Uhr, offene Programme und Taskleisten-Schalter in der Titelleiste"
+  es: "Reloj, programas abiertos y botón de la barra de tareas en la barra de título"
+  pt-BR: "Relógio, programas abertos e botão da barra de tarefas na barra de título"
+  ja: "タイトル バーに時計、実行中のプログラム、タスク バー ボタン"
+browser.refresh:
+  en: "Show %{app} again"
+  zh-TW: "重新顯示 %{app}"
+  zh-CN: "重新显示 %{app}"
+  de: "%{app} neu anzeigen"
+  es: "Volver a mostrar %{app}"
+  pt-BR: "Mostrar %{app} de novo"
+  ja: "%{app} を再表示"
+sidebar.split_with_active:
+  en: "Show beside the current tab"
+  zh-TW: "在目前分頁旁顯示"
+  zh-CN: "在当前标签页旁显示"
+  de: "Neben dem aktuellen Tab anzeigen"
+  es: "Mostrar junto a la pestaña actual"
+  pt-BR: "Mostrar ao lado da aba atual"
+  ja: "現在のタブの横に表示"
 sel.count:
   en: "%{count} selected"
   zh-TW: 已選取 %{count} 個

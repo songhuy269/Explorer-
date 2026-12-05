@@ -68,6 +68,15 @@ pub(super) fn draw(p: &Page<'_>, _cx: &mut Context<SettingsPanel>) -> Vec<AnyEle
                 st.confirm_close_tabs = !st.confirm_close_tabs;
             }),
         ),
+        // SH: the title bar's clock, program buttons and taskbar button (`sys_strip.rs`).
+        card(
+            Icon::Clock,
+            t!("settings.title_system"),
+            None,
+            switch("title-system", s.title_system, |st| {
+                st.title_system = !st.title_system;
+            }),
+        ),
         card(
             Icon::Power,
             t!("settings.keep_running"),

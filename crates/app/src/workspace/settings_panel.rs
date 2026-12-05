@@ -941,7 +941,12 @@ impl SettingsPanel {
     }
 
     /// Settings top bar: title, the search box between drag areas, caption buttons.
-    fn render_top_bar(&self, search_box: AnyElement, window: &Window) -> impl IntoElement + use<> {
+    fn render_top_bar(
+        &self,
+        search_box: AnyElement,
+        window: &Window,
+        cx: &mut App,
+    ) -> impl IntoElement + use<> {
         div()
             .h(theme::h_bar())
             .flex_none()
@@ -979,6 +984,7 @@ impl SettingsPanel {
                     .flex_1()
                     .h_full(),
             )
+            .children(crate::sys_strip::strip(cx))
             .child(crate::explorer::caption_buttons(window))
     }
 
@@ -1147,7 +1153,7 @@ impl Render for SettingsPanel {
         self.sync_dropdown_popup(window, cx);
         let s = SettingsStore::global(cx).read(cx).settings.clone();
         let search_box = search::search_box(&self.search, window, cx);
-        let top_bar = self.render_top_bar(search_box, window);
+        let top_bar = self.render_top_bar(search_box, window, cx);
         let strip_room = Self::strip_room(cx);
         #[cfg(windows)]
         let uninstall_dialog = self.render_uninstall_dialog(cx);

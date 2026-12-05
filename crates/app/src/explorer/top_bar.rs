@@ -302,14 +302,15 @@ impl Explorer {
             }
             bar = bar.child(control);
         }
-        bar.child(
-            Self::title_drag("caption-lead", cx)
-                .debug_selector(|| "caption-lead".to_owned())
-                .w(theme::s_8()),
-        )
-        .child(super::view::buttons::caption_group(window))
-        .child(Self::title_drag("title-end", cx).w(theme::s_8()))
-        .into_any_element()
+        bar.children(crate::sys_strip::strip(cx))
+            .child(
+                Self::title_drag("caption-lead", cx)
+                    .debug_selector(|| "caption-lead".to_owned())
+                    .w(theme::s_8()),
+            )
+            .child(super::view::buttons::caption_group(window))
+            .child(Self::title_drag("title-end", cx).w(theme::s_8()))
+            .into_any_element()
     }
 
     /// The search box with the pane's commands (it's drawn in the title row, outside the pane).
