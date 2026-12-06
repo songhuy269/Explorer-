@@ -1020,6 +1020,14 @@ sys.close_windows:
   es: "Cerrar todas las ventanas"
   pt-BR: "Fechar todas as janelas"
   ja: "すべてのウィンドウを閉じる"
+sys.elevated:
+  en: "SH is running as administrator: Windows doesn't let files be dragged between it and the desktop or other programs. Start SH normally (not \"Run as administrator\")."
+  zh-TW: "SH 正以系統管理員身分執行：Windows 不允許在它與桌面或其他程式之間拖曳檔案。請以一般方式啟動 SH。"
+  zh-CN: "SH 正以管理员身份运行：Windows 不允许在它与桌面或其他程序之间拖动文件。请以普通方式启动 SH。"
+  de: "SH läuft als Administrator: Windows lässt keine Dateien zwischen SH und dem Desktop oder anderen Programmen ziehen. Starten Sie SH normal."
+  es: "SH se ejecuta como administrador: Windows no permite arrastrar archivos entre SH y el escritorio u otros programas. Inicie SH normalmente."
+  pt-BR: "O SH está sendo executado como administrador: o Windows não permite arrastar arquivos entre ele e a área de trabalho ou outros programas. Inicie o SH normalmente."
+  ja: "SH は管理者として実行中です。Windows はデスクトップや他のプログラムとの間のドラッグを許可しません。SH を通常どおり起動してください。"
 sel.count:
   en: "%{count} selected"
   zh-TW: 已選取 %{count} 個

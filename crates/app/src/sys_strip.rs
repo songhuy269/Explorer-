@@ -35,6 +35,11 @@ mod sys {
         arke_platform::windows::app_id::shortcut_target(path)
     }
 
+    pub(super) fn elevated() -> bool {
+        static ELEVATED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        *ELEVATED.get_or_init(arke_platform::windows::elevation::is_elevated)
+    }
+
     pub(super) fn tray_pixels(icon: isize) -> Option<arke_core::thumbs::Thumbnail> {
         arke_platform::windows::icons::hicon_pixels(icon)
     }
@@ -97,6 +102,9 @@ mod sys {
     }
     pub(super) fn shortcut_target(_: &std::path::Path) -> Option<std::path::PathBuf> {
         None
+    }
+    pub(super) fn elevated() -> bool {
+        false
     }
     pub(super) fn open_calendar() {}
     pub(super) fn tray_pixels(_: isize) -> Option<arke_core::thumbs::Thumbnail> {
@@ -601,6 +609,25 @@ impl Render for SysStrip {
                 let paths = files.paths(cx);
                 this.pin(paths, cx);
             }))
+            // SH running as administrator: Windows refuses its drags to the desktop and to other
+            // programs (and theirs into it); the chip says so.
+            .when(sys::elevated(), |d| {
+                d.child(
+                    div()
+                        .id("sys-admin")
+                        .px(theme::s_6())
+                        .h(theme::s_20())
+                        .flex()
+                        .flex_none()
+                        .items_center()
+                        .rounded(theme::r_4())
+                        .bg(theme::danger())
+                        .text_color(gpui::white())
+                        .text_size(theme::fs_12())
+                        .child("Admin")
+                        .tooltip(crate::workspace::tooltip(t!("sys.elevated").to_string())),
+                )
+            })
             .children(pins)
             .when(has_pins, |d| {
                 d.child(

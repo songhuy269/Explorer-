@@ -30,17 +30,17 @@ use windows::Win32::System::Threading::{
 use windows::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent};
 use windows::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::{
-    EVENT_OBJECT_LOCATIONCHANGE, GWLP_HWNDPARENT, GetWindowRect, SWP_NOMOVE, SWP_NOSIZE,
-    SWP_NOZORDER,
-};
-use windows::Win32::UI::WindowsAndMessaging::{
-    EVENT_OBJECT_SHOW, EnumWindows, GW_OWNER, GWL_EXSTYLE, GWL_STYLE, GetClassNameW, GetWindow,
-    GetWindowLongPtrW, GetWindowTextLengthW, GetWindowThreadProcessId, HWND_TOP, IsIconic,
-    IsWindow, IsWindowVisible, OBJID_WINDOW, PostMessageW, SW_HIDE, SW_RESTORE, SW_SHOWNA,
-    SW_SHOWNOACTIVATE, SWP_FRAMECHANGED, SWP_HIDEWINDOW, SWP_NOACTIVATE, SWP_SHOWWINDOW,
+    EVENT_OBJECT_HIDE, EVENT_OBJECT_SHOW, EnumWindows, GW_OWNER, GWL_EXSTYLE, GWL_STYLE,
+    GetClassNameW, GetWindow, GetWindowLongPtrW, GetWindowTextLengthW, GetWindowThreadProcessId,
+    HWND_TOP, IsIconic, IsWindow, IsWindowVisible, OBJID_WINDOW, PostMessageW, SW_HIDE, SW_RESTORE,
+    SW_SHOWNA, SW_SHOWNOACTIVATE, SWP_FRAMECHANGED, SWP_HIDEWINDOW, SWP_NOACTIVATE, SWP_SHOWWINDOW,
     SetWindowLongPtrW, SetWindowPos, ShowWindow, WINEVENT_OUTOFCONTEXT, WM_CLOSE, WS_CAPTION,
     WS_CHILD, WS_EX_APPWINDOW, WS_EX_TOOLWINDOW, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_POPUP,
     WS_SYSMENU, WS_THICKFRAME,
+};
+use windows::Win32::UI::WindowsAndMessaging::{
+    EVENT_OBJECT_LOCATIONCHANGE, GWLP_HWNDPARENT, GetWindowRect, SWP_NOMOVE, SWP_NOSIZE,
+    SWP_NOZORDER,
 };
 use windows::core::{BOOL, PWSTR};
 
@@ -453,6 +453,8 @@ pub fn new_window(app: DockApp, before: &HashSet<isize>) -> Option<isize> {
 struct Docked {
     owner: isize,
     at: Option<(i32, i32, i32, i32)>,
+    /// Its styles from before, to give it back when it hides itself (SH).
+    styles: Styles,
 }
 
 thread_local! {
@@ -484,6 +486,33 @@ unsafe extern "system" fn on_guard(
         }
         return;
     };
+    // SH: the program hid its own window while its tab shows (Claude's close button: it goes on
+    // in the notification area): it is given back, hidden, as its own window, and the tab says
+    // it was closed. Showing it again against the program's will left it stuck (#claude-x).
+    // A hide SH made comes with `at` cleared first; one already undone shows the window visible.
+    if event == EVENT_OBJECT_HIDE
+        && docked.at.is_some()
+        // SAFETY: a plain query on the handle the event named.
+        && !unsafe { IsWindowVisible(hwnd) }.as_bool()
+    {
+        forget(raw);
+        // SAFETY: plain window calls on the handle; it stays hidden.
+        unsafe {
+            let _ = SetWindowLongPtrW(hwnd, GWLP_HWNDPARENT, 0);
+            let _ = SetWindowLongPtrW(hwnd, GWL_STYLE, docked.styles.style);
+            let _ = SetWindowLongPtrW(hwnd, GWL_EXSTYLE, docked.styles.ex);
+            let _ = SetWindowPos(
+                hwnd,
+                None,
+                0,
+                0,
+                0,
+                0,
+                SWP_FRAMECHANGED | SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOMOVE | SWP_NOSIZE,
+            );
+        }
+        return;
+    }
     match docked.at {
         Some(at) => put(raw, docked.owner, at),
         None => {
@@ -684,7 +713,16 @@ pub fn dock(child: isize, parent: isize) -> Option<Styles> {
         let _ = SetWindowSubclass(parent, Some(owner_proc), SUBCLASS_ID, 0);
         Styles { style, ex }
     };
-    DOCKED.with_borrow_mut(|d| d.insert(raw, Docked { owner, at: None }));
+    DOCKED.with_borrow_mut(|d| {
+        d.insert(
+            raw,
+            Docked {
+                owner,
+                at: None,
+                styles,
+            },
+        )
+    });
     guard();
     Some(styles)
 }
@@ -753,6 +791,8 @@ pub fn place(child: isize, x: i32, y: i32, width: i32, height: i32, shown: bool)
 pub fn alive(child: isize) -> bool {
     // SAFETY: IsWindow accepts any handle.
     unsafe { IsWindow(Some(hwnd(child))) }.as_bool()
+        // SH: given back when it hid itself ([`on_guard`]): no longer the tab's.
+        && DOCKED.with_borrow(|d| d.contains_key(&child))
 }
 
 /// The window is no longer docked here.
@@ -777,10 +817,22 @@ fn pid_of(window: HWND) -> u32 {
 /// several tabs, a window a page opens), comes in front of SH and takes the keyboard; it was
 /// left behind SH's window, out of sight. Not while SH waits for a window to dock.
 fn raise_if_from_docked(window: HWND) {
+    use windows::Win32::UI::WindowsAndMessaging::{WS_EX_LAYERED, WS_EX_TRANSPARENT};
+    const CLICK_THROUGH: isize = (WS_EX_LAYERED.0 | WS_EX_TRANSPARENT.0) as isize;
+    use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON, VK_RBUTTON};
     use windows::Win32::UI::WindowsAndMessaging::{
         HWND_NOTOPMOST, HWND_TOPMOST, SetForegroundWindow,
     };
     if WATCH.with_borrow(Option::is_some) {
+        return;
+    }
+    // Not in the middle of a drag (a program's drag image, a window a drop opens): taking the
+    // front then would end the drag.
+    // SAFETY: plain key state queries.
+    if unsafe {
+        GetAsyncKeyState(i32::from(VK_LBUTTON.0)) < 0
+            || GetAsyncKeyState(i32::from(VK_RBUTTON.0)) < 0
+    } {
         return;
     }
     let pid = pid_of(window);
@@ -799,6 +851,7 @@ fn raise_if_from_docked(window: HWND) {
         let ex = GetWindowLongPtrW(window, GWL_EXSTYLE);
         if style & WS_CHILD.0 as isize != 0
             || ex & WS_EX_TOOLWINDOW.0 as isize != 0
+            || ex & CLICK_THROUGH == CLICK_THROUGH
             || GetWindow(window, GW_OWNER).is_ok()
             || !IsWindowVisible(window).as_bool()
             || GetWindowRect(window, &raw mut rect).is_err()
