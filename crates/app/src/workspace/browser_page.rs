@@ -514,7 +514,8 @@ impl Workspace {
         match page.dock.get() {
             Dock::Docked(handle) if dock::alive(handle) => {
                 page.shown.set(false);
-                dock::wake(handle);
+                // Off the UI thread: it waits for the program (see `sys_strip.rs`).
+                std::thread::spawn(move || dock::wake(handle));
                 if app.single_instance() {
                     cx.background_executor()
                         .spawn(async move {

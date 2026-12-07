@@ -907,8 +907,6 @@ pub(crate) struct Settings {
     pub(crate) taskbar_hidden: bool,
     /// SH: whether the taskbar hid itself before SH hid it, to give it back as it was.
     pub(crate) taskbar_autohide_before: bool,
-    /// SH: files pinned to the title bar (shortcuts, programs), in order.
-    pub(crate) title_pins: Vec<PathBuf>,
     /// SH: where "Quản lý công việc" runs from (seen running, or picked).
     pub(crate) tasks_exe: Option<PathBuf>,
     /// Sidebar sections collapsed to their heading. Before 0.8 only This PC could collapse
@@ -1190,7 +1188,6 @@ impl Default for Settings {
             title_system: true,
             taskbar_hidden: false,
             taskbar_autohide_before: false,
-            title_pins: Vec::new(),
             tasks_exe: None,
             collapsed_sections: Vec::new(),
             hidden_sections: Vec::new(),

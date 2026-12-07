@@ -1,10 +1,16 @@
 //! SH: the system strip at the end of the title bar, beside the window buttons: a button per
-//! program window on the desktop (as the taskbar's), Windows' quick settings (network, sound),
-//! a button that hides or shows the Windows taskbar, and the clock, which opens the calendar and
-//! notifications. With the taskbar hidden, a maximized SH is a workspace that fills the screen.
+//! program window on the desktop (as the taskbar's), the notification area's icons (Windows 10)
+//! or Windows' quick settings (Windows 11), a button that hides or shows the Windows taskbar, and
+//! the clock, which opens the calendar. With the taskbar hidden, a maximized SH is a workspace
+//! that fills the screen.
 //!
 //! One strip for the app ([`strip`]), drawn in each window's title bar; it reads the desktop's
 //! windows and the time once a second, off the UI thread, and redraws only when they changed.
+//!
+//! Every call to Windows that talks to another program (bringing a window forward, a click on a
+//! notification icon, the taskbar's state) runs on a thread of its own ([`off_ui`]): such a call
+//! waits for the other program and meanwhile lets Windows hand SH's own window messages in,
+//! which re-entered GPUI in the middle of the click and crashed SH (`RefCell already borrowed`).
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -27,12 +33,12 @@ use crate::theme;
 mod sys {
     pub(super) use arke_platform::windows::taskbar::{
         RunningWindow, TrayClick, TrayIcon, activate, autohide, click_tray, clock_text,
-        close_window, hide_taskbar, launch, open_calendar, open_panel, popup_menu, running_windows,
-        show_taskbar, taskbar_hidden, tray_icons,
+        hide_taskbar, open_calendar, open_panel, running_windows, show_taskbar, taskbar_hidden,
+        tray_icons,
     };
 
-    pub(super) fn shortcut_target(path: &std::path::Path) -> Option<std::path::PathBuf> {
-        arke_platform::windows::app_id::shortcut_target(path)
+    pub(super) fn tray_pixels(icon: isize) -> Option<arke_core::thumbs::Thumbnail> {
+        arke_platform::windows::icons::hicon_pixels(icon)
     }
 
     pub(super) fn elevated() -> bool {
@@ -40,16 +46,12 @@ mod sys {
         *ELEVATED.get_or_init(arke_platform::windows::elevation::is_elevated)
     }
 
-    pub(super) fn tray_pixels(icon: isize) -> Option<arke_core::thumbs::Thumbnail> {
-        arke_platform::windows::icons::hicon_pixels(icon)
-    }
-
     pub(super) fn icon(exe: &std::path::Path, px: u32) -> Option<arke_core::thumbs::Thumbnail> {
         arke_platform::windows::icons::file_icon(exe, px)
     }
 }
 
-/// Elsewhere there is no taskbar: the strip shows the time only.
+/// Elsewhere there is no taskbar: the strip shows nothing of it.
 #[cfg(not(windows))]
 mod sys {
     #[derive(Clone, Debug, PartialEq, Eq)]
@@ -57,25 +59,6 @@ mod sys {
         pub(crate) hwnd: isize,
         pub(crate) title: String,
         pub(crate) exe: Option<std::path::PathBuf>,
-    }
-    pub(super) fn running_windows() -> Vec<RunningWindow> {
-        Vec::new()
-    }
-    pub(super) fn activate(_: isize) {}
-    pub(super) fn clock_text() -> (String, String) {
-        (String::new(), String::new())
-    }
-    pub(super) fn open_panel(_: bool) {}
-    pub(super) fn taskbar_hidden() -> bool {
-        false
-    }
-    pub(super) fn autohide() -> bool {
-        false
-    }
-    pub(super) fn hide_taskbar() {}
-    pub(super) fn show_taskbar(_: bool) {}
-    pub(super) fn icon(_: &std::path::Path, _: u32) -> Option<arke_core::thumbs::Thumbnail> {
-        None
     }
     #[derive(Clone, Debug, PartialEq, Eq)]
     pub(crate) struct TrayIcon {
@@ -91,23 +74,34 @@ mod sys {
         Right,
         Double,
     }
+    pub(super) fn running_windows() -> Vec<RunningWindow> {
+        Vec::new()
+    }
     pub(super) fn tray_icons() -> Vec<TrayIcon> {
         Vec::new()
     }
+    pub(super) fn activate(_: isize) {}
     pub(super) fn click_tray(_: isize, _: i32, _: TrayClick) {}
-    pub(super) fn launch(_: &std::path::Path) {}
-    pub(super) fn close_window(_: isize) {}
-    pub(super) fn popup_menu(_: &[Option<String>]) -> Option<usize> {
-        None
+    pub(super) fn clock_text() -> (String, String) {
+        (String::new(), String::new())
     }
-    pub(super) fn shortcut_target(_: &std::path::Path) -> Option<std::path::PathBuf> {
+    pub(super) fn open_panel(_: bool) {}
+    pub(super) fn open_calendar() {}
+    pub(super) fn taskbar_hidden() -> bool {
+        false
+    }
+    pub(super) fn autohide() -> bool {
+        false
+    }
+    pub(super) fn hide_taskbar() {}
+    pub(super) fn show_taskbar(_: bool) {}
+    pub(super) fn tray_pixels(_: isize) -> Option<arke_core::thumbs::Thumbnail> {
         None
     }
     pub(super) fn elevated() -> bool {
         false
     }
-    pub(super) fn open_calendar() {}
-    pub(super) fn tray_pixels(_: isize) -> Option<arke_core::thumbs::Thumbnail> {
+    pub(super) fn icon(_: &std::path::Path, _: u32) -> Option<arke_core::thumbs::Thumbnail> {
         None
     }
 }
@@ -119,27 +113,26 @@ const MAX_BUTTONS: usize = 10;
 /// The program icons' size, in physical pixels.
 const ICON_PX: u32 = 32;
 
-/// What the strip shows, as of its last look.
-/// A program pinned to the title bar, and its windows open now.
-#[derive(Clone, PartialEq, Eq)]
-struct Pin {
-    /// What was pinned (a shortcut, a program, any file).
-    path: PathBuf,
-    /// The program it starts (a shortcut's target), whose windows are its.
-    program: PathBuf,
-    windows: Vec<isize>,
+/// Runs a call to Windows that may wait for another program on a thread of its own, never
+/// inside GPUI's handling of a click (see the module's notes).
+fn off_ui(job: impl FnOnce() + Send + 'static) {
+    let _ = std::thread::Builder::new()
+        .name("sh-strip".into())
+        .spawn(job);
 }
 
+/// What the strip shows, as of its last look.
 #[derive(Clone, Default, PartialEq, Eq)]
 struct Snapshot {
-    pins: Vec<Pin>,
-    /// The other programs' windows.
+    /// The programs' windows.
     windows: Vec<sys::RunningWindow>,
     /// The notification area's icons (Windows 10).
     tray: Vec<sys::TrayIcon>,
     time: String,
     date: String,
     taskbar_hidden: bool,
+    /// Whether the taskbar is set to hide itself (read here, off the UI thread).
+    autohide: bool,
 }
 
 /// The strip's state: the last look and the programs' icons.
@@ -149,6 +142,8 @@ pub(crate) struct SysStrip {
     icons: HashMap<PathBuf, Option<Arc<RenderImage>>>,
     /// The notification area's icons, by handle.
     tray_icons: HashMap<isize, Option<Arc<RenderImage>>>,
+    /// A change of the taskbar was handed to a thread and isn't seen yet.
+    taskbar_busy: bool,
 }
 
 struct StripGlobal(Entity<SysStrip>);
@@ -168,13 +163,7 @@ pub(crate) fn strip(cx: &mut App) -> Option<Entity<SysStrip>> {
         cx.spawn(
             async move |this: gpui::WeakEntity<SysStrip>, cx: &mut gpui::AsyncApp| {
                 loop {
-                    let Ok(pins) = this.update(cx, |_, cx| pinned(cx)) else {
-                        return;
-                    };
-                    let now = cx
-                        .background_executor()
-                        .spawn(async move { look(pins) })
-                        .await;
+                    let now = cx.background_executor().spawn(async move { look() }).await;
                     let Ok(()) = this.update(cx, |strip, cx| strip.take(now, cx)) else {
                         return;
                     };
@@ -187,13 +176,14 @@ pub(crate) fn strip(cx: &mut App) -> Option<Entity<SysStrip>> {
             now: Snapshot::default(),
             icons: HashMap::new(),
             tray_icons: HashMap::new(),
+            taskbar_busy: false,
         }
     });
     cx.set_global(StripGlobal(entity.clone()));
     Some(entity)
 }
 
-/// Shows the taskbar again when SH quits, if SH hid it.
+/// Shows the taskbar again when SH quits, if SH hid it. SH is going: nothing of it re-enters.
 pub(crate) fn give_back_taskbar(cx: &App) {
     let Some(store) = SettingsStore::try_global(cx) else {
         return;
@@ -204,100 +194,27 @@ pub(crate) fn give_back_taskbar(cx: &App) {
     }
 }
 
-fn look(pinned: Vec<PathBuf>) -> Snapshot {
+fn look() -> Snapshot {
     let (time, date) = sys::clock_text();
-    let mut windows = sys::running_windows();
-    let same = |a: &std::path::Path, b: &std::path::Path| {
-        a.as_os_str().eq_ignore_ascii_case(b.as_os_str())
-    };
-    let pins = pinned
-        .into_iter()
-        .map(|path| {
-            let program = program_of(&path);
-            let (mine, others): (Vec<_>, Vec<_>) = std::mem::take(&mut windows)
-                .into_iter()
-                .partition(|w| w.exe.as_deref().is_some_and(|exe| same(exe, &program)));
-            windows = others;
-            Pin {
-                path,
-                program,
-                windows: mine.into_iter().map(|w| w.hwnd).collect(),
-            }
-        })
-        .collect();
     Snapshot {
-        pins,
-        windows,
+        windows: sys::running_windows(),
         tray: sys::tray_icons(),
         time,
         date,
         taskbar_hidden: sys::taskbar_hidden(),
-    }
-}
-
-/// The program a pinned file starts: a shortcut's target (read once), else the file itself.
-fn program_of(path: &std::path::Path) -> PathBuf {
-    static TARGETS: std::sync::LazyLock<std::sync::Mutex<HashMap<PathBuf, PathBuf>>> =
-        std::sync::LazyLock::new(Default::default);
-    let is_link = path
-        .extension()
-        .is_some_and(|e| e.eq_ignore_ascii_case("lnk"));
-    if !is_link {
-        return path.to_path_buf();
-    }
-    if let Some(known) = TARGETS.lock().ok().and_then(|t| t.get(path).cloned()) {
-        return known;
-    }
-    let target = sys::shortcut_target(path).unwrap_or_else(|| path.to_path_buf());
-    if let Ok(mut t) = TARGETS.lock() {
-        t.insert(path.to_path_buf(), target.clone());
-    }
-    target
-}
-
-/// The file a pin's icon is read from: the program when it is one, else what was pinned.
-fn icon_source(pin: &Pin) -> PathBuf {
-    let exe = pin
-        .program
-        .extension()
-        .is_some_and(|e| e.eq_ignore_ascii_case("exe"));
-    if exe {
-        pin.program.clone()
-    } else {
-        pin.path.clone()
-    }
-}
-
-/// The files pinned to the title bar.
-fn pinned(cx: &App) -> Vec<PathBuf> {
-    SettingsStore::try_global(cx)
-        .map(|s| s.read(cx).settings.title_pins.clone())
-        .unwrap_or_default()
-}
-
-/// Changes the pinned files.
-fn edit_pins(cx: &mut App, edit: impl FnOnce(&mut Vec<PathBuf>) + 'static) {
-    if let Some(store) = SettingsStore::try_global(cx) {
-        store.update(cx, |store, cx| {
-            store.update(|st| edit(&mut st.title_pins), cx)
-        });
+        autohide: sys::autohide(),
     }
 }
 
 impl SysStrip {
     fn take(&mut self, now: Snapshot, cx: &mut Context<Self>) {
+        self.taskbar_busy = false;
         self.sync_taskbar(now.taskbar_hidden, cx);
         if now == self.now {
             return;
         }
         // Icons of programs not seen before are read off the UI thread.
-        let pin_icons = now.pins.iter().map(|p| icon_source(p));
-        for exe in now
-            .windows
-            .iter()
-            .filter_map(|w| w.exe.clone())
-            .chain(pin_icons)
-        {
+        for exe in now.windows.iter().filter_map(|w| w.exe.clone()) {
             if self.icons.contains_key(&exe) {
                 continue;
             }
@@ -344,110 +261,46 @@ impl SysStrip {
         let settings = &store.read(cx).settings;
         let want = settings.taskbar_hidden && !cx.windows().is_empty();
         if want && !hidden {
-            sys::hide_taskbar();
+            self.taskbar_busy = true;
+            off_ui(sys::hide_taskbar);
         } else if !want && hidden && settings.taskbar_hidden {
-            sys::show_taskbar(settings.taskbar_autohide_before);
-        }
-    }
-
-    /// Pins dropped files (shortcuts, programs) at the end of the pins.
-    fn pin(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
-        edit_pins(cx, move |pins| {
-            for path in paths {
-                if !pins.contains(&path) {
-                    pins.push(path);
-                }
-            }
-        });
-        cx.notify();
-    }
-
-    /// A pin's click: its window comes forward (or minimizes, when in front already); with
-    /// none open, the program starts.
-    fn open_pin(pin: &Pin) {
-        match pin.windows.first() {
-            Some(&window) => sys::activate(window),
-            None => sys::launch(&pin.path),
-        }
-    }
-
-    /// A pin's right click: Windows' menu with what its taskbar button offers.
-    fn pin_menu(&mut self, ix: usize, cx: &mut Context<Self>) {
-        let Some(pin) = self.now.pins.get(ix).cloned() else {
-            return;
-        };
-        let open = !pin.windows.is_empty();
-        let mut items = vec![Some(name_of(&pin.path)), None];
-        items.push(Some(t!("sys.unpin").into_owned()));
-        if open {
-            items.push(Some(t!("sys.close_windows").into_owned()));
-        }
-        match sys::popup_menu(&items) {
-            Some(0) => sys::launch(&pin.path),
-            Some(2) => {
-                let path = pin.path.clone();
-                edit_pins(cx, move |pins| pins.retain(|p| *p != path));
-                self.now.pins.retain(|p| p.path != pin.path);
-                cx.notify();
-            }
-            Some(3) => pin.windows.iter().for_each(|&w| sys::close_window(w)),
-            _ => {}
-        }
-    }
-
-    /// A program window's right click: pin the program, close the window.
-    fn window_menu(&mut self, window: &sys::RunningWindow, cx: &mut Context<Self>) {
-        let items = [
-            Some(t!("sys.pin").into_owned()),
-            None,
-            Some(t!("sys.close_window").into_owned()),
-        ];
-        match sys::popup_menu(&items) {
-            Some(0) => {
-                if let Some(exe) = window.exe.clone() {
-                    self.pin(vec![exe], cx);
-                }
-            }
-            Some(2) => sys::close_window(window.hwnd),
-            _ => {}
+            let before = settings.taskbar_autohide_before;
+            self.taskbar_busy = true;
+            off_ui(move || sys::show_taskbar(before));
         }
     }
 
     /// The taskbar button: hides the Windows taskbar, or shows it as it was.
     fn toggle_taskbar(&mut self, cx: &mut Context<Self>) {
-        let hide = !self.now.taskbar_hidden;
-        let before = if hide { sys::autohide() } else { false };
-        if hide {
-            sys::hide_taskbar();
+        if self.taskbar_busy {
+            return;
         }
+        let hide = !self.now.taskbar_hidden;
+        let before = self.now.autohide;
+        let mut give_back = false;
         if let Some(store) = SettingsStore::try_global(cx) {
+            give_back = store.read(cx).settings.taskbar_autohide_before;
             store.update(cx, |store, cx| {
                 store.update(
                     |st| {
                         if hide {
                             st.taskbar_autohide_before = before;
-                        } else {
-                            sys::show_taskbar(st.taskbar_autohide_before);
                         }
                         st.taskbar_hidden = hide;
                     },
                     cx,
                 );
             });
-        } else if !hide {
-            sys::show_taskbar(false);
+        }
+        self.taskbar_busy = true;
+        if hide {
+            off_ui(sys::hide_taskbar);
+        } else {
+            off_ui(move || sys::show_taskbar(give_back));
         }
         self.now.taskbar_hidden = hide;
         cx.notify();
     }
-}
-
-/// What a pin is called: its file's name without `.lnk` or `.exe`.
-fn name_of(path: &std::path::Path) -> String {
-    path.file_stem()
-        .or_else(|| path.file_name())
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_default()
 }
 
 /// A small square button of the strip.
@@ -471,53 +324,21 @@ fn glyph(icon: Icon) -> gpui::Svg {
         .text_color(theme::text_muted())
 }
 
+fn separator() -> gpui::Div {
+    div()
+        .w(gpui::px(1.))
+        .h(theme::s_16())
+        .mx(theme::s_4())
+        .bg(theme::line_strong())
+}
+
 impl Render for SysStrip {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let now = &self.now;
-        // Pinned programs: a dot under the ones open.
-        let pins: Vec<gpui::AnyElement> = now
-            .pins
-            .iter()
-            .enumerate()
-            .map(|(ix, pin)| {
-                let icon = self.icons.get(&icon_source(pin)).cloned().flatten();
-                let open = !pin.windows.is_empty();
-                let clicked = pin.clone();
-                square(("sys-pin", ix))
-                    .relative()
-                    .child(match icon {
-                        Some(image) => img(image).size(theme::icon()).into_any_element(),
-                        None => glyph(Icon::FtApp).into_any_element(),
-                    })
-                    .when(open, |d| {
-                        d.child(
-                            div()
-                                .absolute()
-                                .bottom(gpui::px(2.))
-                                .w(theme::s_8())
-                                .h(gpui::px(3.))
-                                .rounded(theme::r_4())
-                                .bg(theme::signal()),
-                        )
-                    })
-                    .tooltip(crate::workspace::tooltip(name_of(&pin.path)))
-                    .on_click(move |_, _, cx| {
-                        cx.stop_propagation();
-                        Self::open_pin(&clicked);
-                    })
-                    .on_mouse_down(
-                        gpui::MouseButton::Right,
-                        cx.listener(move |this, _, _, cx| {
-                            cx.stop_propagation();
-                            this.pin_menu(ix, cx);
-                        }),
-                    )
-                    .into_any_element()
-            })
-            .collect();
+        // The programs' windows: a click brings one forward (restored if minimized), or
+        // minimizes it when it is in front already.
         let buttons = now.windows.iter().take(MAX_BUTTONS).map(|w| {
             let hwnd = w.hwnd;
-            let menu_of = w.clone();
             let icon = w
                 .exe
                 .as_ref()
@@ -530,15 +351,8 @@ impl Render for SysStrip {
                 .tooltip(crate::workspace::tooltip(w.title.clone()))
                 .on_click(move |_, _, cx| {
                     cx.stop_propagation();
-                    sys::activate(hwnd);
+                    off_ui(move || sys::activate(hwnd));
                 })
-                .on_mouse_down(
-                    gpui::MouseButton::Right,
-                    cx.listener(move |this, _, _, cx| {
-                        cx.stop_propagation();
-                        this.window_menu(&menu_of, cx);
-                    }),
-                )
         });
         // The notification area: a small button per icon; a click, double click or right click
         // on it is the same on the icon in the taskbar.
@@ -568,11 +382,11 @@ impl Render for SysStrip {
                         } else {
                             sys::TrayClick::Left
                         };
-                        sys::click_tray(toolbar, command, click);
+                        off_ui(move || sys::click_tray(toolbar, command, click));
                     })
                     .on_mouse_down(gpui::MouseButton::Right, move |_, _, cx| {
                         cx.stop_propagation();
-                        sys::click_tray(toolbar, command, sys::TrayClick::Right);
+                        off_ui(move || sys::click_tray(toolbar, command, sys::TrayClick::Right));
                     });
                 Some(if t.tip.is_empty() {
                     button.into_any_element()
@@ -589,26 +403,13 @@ impl Render for SysStrip {
         } else {
             t!("sys.hide_taskbar")
         };
-        let has_pins = !now.pins.is_empty();
         div()
             .id("sys-strip")
             .flex()
             .flex_none()
-            .min_w(theme::s_32())
             .overflow_hidden()
             .items_center()
             .gap(theme::s_2())
-            .rounded(theme::r_8())
-            // Files dropped here (shortcuts, programs, from the desktop or SH) are pinned.
-            .drag_over::<gpui::ExternalPaths>(|s, _, _, _| s.bg(theme::signal_wash()))
-            .drag_over::<crate::explorer::DraggedFiles>(|s, _, _, _| s.bg(theme::signal_wash()))
-            .on_drop(cx.listener(|this, paths: &gpui::ExternalPaths, _, cx| {
-                this.pin(paths.paths().to_vec(), cx);
-            }))
-            .on_drop(cx.listener(|this, files: &crate::explorer::DraggedFiles, _, cx| {
-                let paths = files.paths(cx);
-                this.pin(paths, cx);
-            }))
             // SH running as administrator: Windows refuses its drags to the desktop and to other
             // programs (and theirs into it); the chip says so.
             .when(sys::elevated(), |d| {
@@ -628,26 +429,8 @@ impl Render for SysStrip {
                         .tooltip(crate::workspace::tooltip(t!("sys.elevated").to_string())),
                 )
             })
-            .children(pins)
-            .when(has_pins, |d| {
-                d.child(
-                    div()
-                        .w(px1())
-                        .h(theme::s_16())
-                        .mx(theme::s_4())
-                        .bg(theme::line_strong()),
-                )
-            })
             .children(buttons)
-            .when(!now.windows.is_empty(), |d| {
-                d.child(
-                    div()
-                        .w(px1())
-                        .h(theme::s_16())
-                        .mx(theme::s_4())
-                        .bg(theme::line_strong()),
-                )
-            })
+            .when(!now.windows.is_empty(), |d| d.child(separator()))
             .children(tray)
             // Windows 11 has no readable notification area: its quick settings panel instead.
             .when(now.tray.is_empty(), |d| {
@@ -659,7 +442,7 @@ impl Render for SysStrip {
                         ))
                         .on_click(|_, _, cx| {
                             cx.stop_propagation();
-                            sys::open_panel(true);
+                            off_ui(|| sys::open_panel(true));
                         }),
                 )
             })
@@ -701,13 +484,9 @@ impl Render for SysStrip {
                         .tooltip(crate::workspace::tooltip(t!("sys.calendar").to_string()))
                         .on_click(|_, _, cx| {
                             cx.stop_propagation();
-                            sys::open_calendar();
+                            off_ui(sys::open_calendar);
                         }),
                 )
             })
     }
-}
-
-fn px1() -> gpui::Pixels {
-    gpui::px(1.)
 }
