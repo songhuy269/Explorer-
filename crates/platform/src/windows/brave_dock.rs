@@ -60,6 +60,87 @@ pub enum DockApp {
     Zalo,
     /// Windows PowerShell in a console window of its own per tab, started in a folder.
     PowerShell,
+    /// SH: "Quản lý công việc" (songhuy269/quanlycv), a portable program run from its own
+    /// folder (its data sits beside it): found where it was last seen, or picked once.
+    Tasks,
+}
+
+/// SH: where "Quản lý công việc" is, as SH last saw or was told it.
+static TASKS_EXE: std::sync::Mutex<Option<PathBuf>> = std::sync::Mutex::new(None);
+
+/// Tells where "Quản lý công việc" is (from SH's settings, or a file picked).
+pub fn set_tasks_exe(path: Option<PathBuf>) {
+    if let Ok(mut exe) = TASKS_EXE.lock() {
+        *exe = path;
+    }
+}
+
+/// The program file of the process that owns a window.
+pub fn window_exe(window: isize) -> Option<PathBuf> {
+    let mut pid = 0u32;
+    // SAFETY: window is a window handle; pid is a valid out pointer.
+    unsafe { GetWindowThreadProcessId(hwnd(window), Some(&raw mut pid)) };
+    super::taskbar::process_exe(pid)
+}
+
+/// Whether a program file name (lowercase) is "Quản lý công việc"'s: its builds are named
+/// `QuanLyCongViec.exe`, `QuanLyCongViec_App.exe`, `QuanLyCongViec_App_v7.exe`...
+fn is_tasks_name(name: &str) -> bool {
+    (name.starts_with("quanlycongviec") || name.starts_with("quanly-congviec"))
+        && name.ends_with(".exe")
+}
+
+/// Looks for "Quản lý công việc" where a download is usually unpacked: the Desktop, Downloads
+/// and Documents (three folders deep), and `X:\QuanLyCongViec` on each drive.
+fn find_tasks() -> Option<PathBuf> {
+    let mut budget = 30_000;
+    let home = std::env::var_os("USERPROFILE").map(PathBuf::from);
+    let mut roots: Vec<PathBuf> = home
+        .iter()
+        .flat_map(|h| {
+            ["Desktop", "Downloads", "Documents", r"OneDrive\Desktop"]
+                .iter()
+                .map(move |d| h.join(d))
+        })
+        .collect();
+    roots.extend(('C'..='H').map(|d| PathBuf::from(format!(r"{d}:\QuanLyCongViec"))));
+    roots
+        .iter()
+        .find_map(|root| walk_tasks(root, 3, &mut budget))
+}
+
+/// The newest "Quản lý công việc" build in `dir`, else in its folders `depth` deep.
+fn walk_tasks(dir: &std::path::Path, depth: u32, budget: &mut u32) -> Option<PathBuf> {
+    let entries = std::fs::read_dir(dir).ok()?;
+    let mut subdirs = Vec::new();
+    let mut found: Vec<PathBuf> = Vec::new();
+    for entry in entries.filter_map(Result::ok) {
+        if *budget == 0 {
+            return None;
+        }
+        *budget -= 1;
+        let name = entry.file_name().to_string_lossy().to_lowercase();
+        let Ok(kind) = entry.file_type() else {
+            continue;
+        };
+        if kind.is_file() && is_tasks_name(&name) {
+            found.push(entry.path());
+            continue;
+        }
+        if kind.is_dir() && depth > 0 && !name.starts_with('.') && name != "node_modules" {
+            subdirs.push(entry.path());
+        }
+    }
+    // Several builds side by side: the newest file.
+    if let Some(newest) = found
+        .into_iter()
+        .max_by_key(|p| p.metadata().and_then(|m| m.modified()).ok())
+    {
+        return Some(newest);
+    }
+    subdirs
+        .into_iter()
+        .find_map(|d| walk_tasks(&d, depth - 1, budget))
 }
 
 impl DockApp {
@@ -73,6 +154,15 @@ impl DockApp {
             Self::ChatGpt => &["chatgpt.exe"],
             Self::Zalo => &["zalo.exe"],
             Self::PowerShell => &["conhost.exe", "openconsole.exe", "powershell.exe"],
+            Self::Tasks => &[],
+        }
+    }
+
+    /// Whether a process image name (lowercase) is one of its processes.
+    fn is_process(self, name: &str) -> bool {
+        match self {
+            Self::Tasks => is_tasks_name(name),
+            _ => self.processes().contains(&name),
         }
     }
 
@@ -81,7 +171,7 @@ impl DockApp {
         match self {
             Self::Brave => Some(CHROME_CLASS),
             Self::PowerShell => Some("ConsoleWindowClass"),
-            Self::Claude | Self::ChatGpt | Self::Zalo => None,
+            Self::Claude | Self::ChatGpt | Self::Zalo | Self::Tasks => None,
         }
     }
 
@@ -93,6 +183,7 @@ impl DockApp {
             Self::ChatGpt => "ChatGPT",
             Self::Zalo => "Zalo",
             Self::PowerShell => "Windows PowerShell",
+            Self::Tasks => "QuanLyCongViec",
         }
     }
 
@@ -100,6 +191,12 @@ impl DockApp {
     /// window (Claude).
     pub const fn own_window(self) -> bool {
         matches!(self, Self::Brave | Self::PowerShell)
+    }
+
+    /// Whether starting it again while it runs shows its window instead of a second copy
+    /// (Claude, ChatGPT, Zalo). "Quản lý công việc" would open a second copy on the same data.
+    pub const fn single_instance(self) -> bool {
+        matches!(self, Self::Claude | Self::ChatGpt | Self::Zalo)
     }
 
     /// Where the program is installed, when it is a plain install SH can start directly.
@@ -142,6 +239,16 @@ impl DockApp {
             // The Microsoft Store's: started through the Start menu.
             Self::ChatGpt => None,
             Self::PowerShell => None,
+            Self::Tasks => {
+                // The newest build in the folder it was last seen in (a new one dropped beside
+                // it is taken), else a search.
+                let known = TASKS_EXE.lock().ok().and_then(|e| e.clone());
+                known
+                    .as_deref()
+                    .and_then(std::path::Path::parent)
+                    .and_then(|dir| walk_tasks(dir, 0, &mut 1_000))
+                    .or_else(find_tasks)
+            }
         }
     }
 
@@ -169,11 +276,18 @@ impl DockApp {
             return command.spawn().map(drop);
         }
         if let Some(exe) = self.exe() {
-            let mut command = std::process::Command::new(exe);
+            let mut command = std::process::Command::new(&exe);
+            // Its data file sits beside it, wherever it is started from.
+            if let Some(dir) = exe.parent() {
+                command.current_dir(dir);
+            }
             if self == Self::Brave {
                 command.arg("--new-window");
             }
             return command.spawn().map(drop);
+        }
+        if self == Self::Tasks {
+            return Err(std::io::ErrorKind::NotFound.into());
         }
         // The app's ID in the Start menu (a Store app's AUMID, or a desktop app's own), opened
         // through the shell as the Start menu opens it.
@@ -294,10 +408,7 @@ fn is_main_window(hwnd: HWND, app: DockApp) -> bool {
     };
     let child = style & WS_CHILD.0 as isize != 0;
     let tool = ex & WS_EX_TOOLWINDOW.0 as isize != 0;
-    !child
-        && !tool
-        && !owned
-        && process_name(hwnd).is_some_and(|name| app.processes().contains(&name.as_str()))
+    !child && !tool && !owned && process_name(hwnd).is_some_and(|name| app.is_process(&name))
 }
 
 /// `app`'s main windows on show now (visible, with a title), as raw handles.

@@ -20,6 +20,7 @@ use rust_i18n::t;
 use super::Workspace;
 use crate::a11y::A11yExt as _;
 use crate::assets::Icon;
+use crate::settings::SettingsStore;
 use crate::theme;
 
 /// How long a program's window is waited for, and how often it is looked for (the WinEvent hook
@@ -32,7 +33,8 @@ const FIND_EVERY: Duration = Duration::from_millis(40);
 mod dock {
     pub(crate) use arke_platform::windows::brave_dock::{
         DockApp, Styles, alive, app_windows, close, close_to_desktop, dock, main_window,
-        new_window, open_admin_powershell, place, undock, unwatch, wake, watch,
+        new_window, open_admin_powershell, place, set_tasks_exe, undock, unwatch, wake, watch,
+        window_exe,
     };
 }
 #[cfg(not(windows))]
@@ -49,10 +51,14 @@ mod dock {
         ChatGpt,
         Zalo,
         PowerShell,
+        Tasks,
     }
     impl DockApp {
         pub(crate) const fn own_window(self) -> bool {
             matches!(self, Self::Brave | Self::PowerShell)
+        }
+        pub(crate) const fn single_instance(self) -> bool {
+            matches!(self, Self::Claude | Self::ChatGpt | Self::Zalo)
         }
         pub(crate) fn launch(self, _: Option<&std::path::Path>) -> std::io::Result<()> {
             Err(std::io::ErrorKind::Unsupported.into())
@@ -85,6 +91,10 @@ mod dock {
     pub(super) fn close(_: isize) {}
     pub(super) fn wake(_: isize) {}
     pub(super) fn close_to_desktop(_: isize, _: Styles) {}
+    pub(super) fn set_tasks_exe(_: Option<std::path::PathBuf>) {}
+    pub(super) fn window_exe(_: isize) -> Option<std::path::PathBuf> {
+        None
+    }
 }
 
 pub(super) use dock::DockApp;
@@ -100,14 +110,16 @@ pub(super) const fn app_name(app: DockApp) -> &'static str {
         DockApp::ChatGpt => "ChatGPT",
         DockApp::Zalo => "Zalo",
         DockApp::PowerShell => "PowerShell",
+        DockApp::Tasks => "Quản lý công việc",
     }
 }
 
 /// The programs the Apps menu offers (Brave has its own button).
-pub(super) const MENU_APPS: [DockApp; 4] = [
+pub(super) const MENU_APPS: [DockApp; 5] = [
     DockApp::Claude,
     DockApp::ChatGpt,
     DockApp::Zalo,
+    DockApp::Tasks,
     DockApp::PowerShell,
 ];
 
@@ -120,6 +132,7 @@ pub(super) const fn session_page(app: DockApp) -> crate::settings::SessionPage {
         DockApp::ChatGpt => SessionPage::Chatgpt,
         DockApp::Zalo => SessionPage::Zalo,
         DockApp::PowerShell => SessionPage::Powershell,
+        DockApp::Tasks => SessionPage::Tasks,
     }
 }
 
@@ -131,6 +144,7 @@ pub(super) const fn app_of_page(page: crate::settings::SessionPage) -> Option<Do
         SessionPage::Chatgpt => Some(DockApp::ChatGpt),
         SessionPage::Zalo => Some(DockApp::Zalo),
         SessionPage::Powershell => Some(DockApp::PowerShell),
+        SessionPage::Tasks => Some(DockApp::Tasks),
         SessionPage::Settings | SessionPage::Recycle => None,
     }
 }
@@ -141,6 +155,7 @@ pub(super) const fn app_icon(app: DockApp) -> Icon {
         DockApp::Brave => Icon::Globe,
         DockApp::Claude | DockApp::ChatGpt | DockApp::Zalo => Icon::Feedback,
         DockApp::PowerShell => Icon::Terminal,
+        DockApp::Tasks => Icon::Calendar,
     }
 }
 
@@ -380,6 +395,44 @@ impl Workspace {
         }
     }
 
+    /// SH: "Quản lý công việc" wasn't found: the Windows "Open" dialog picks its program file,
+    /// kept in the settings, and the tab opens it.
+    fn pick_tasks_exe(
+        &mut self,
+        view: gpui::EntityId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let request = crate::shell::PickRequest {
+            title: t!("browser.tasks_pick").into_owned(),
+            filter_name: t!("openwith.filter").into_owned(),
+            patterns: "*.exe".to_owned(),
+            folder: std::env::var_os("USERPROFILE")
+                .map(|h| std::path::PathBuf::from(h).join("Downloads")),
+        };
+        let shell = std::sync::Arc::clone(&self.services.shell);
+        let owner = crate::explorer::Explorer::owner_from(window);
+        let (tx, rx) = flume::bounded(1);
+        crate::explorer::spawn_thread("pick-file", move || {
+            let _ = tx.send(shell.pick_file(&request, owner));
+        });
+        let handle = window.window_handle();
+        cx.spawn(async move |this, cx| {
+            if let Ok(Ok(Some(path))) = rx.recv_async().await {
+                let _ = cx.update_window(handle, |_, window, cx| {
+                    let _ = this.update(cx, |this, cx| {
+                        let store = SettingsStore::global(cx);
+                        store.update(cx, |store, cx| {
+                            store.update(|st| st.tasks_exe = Some(path), cx);
+                        });
+                        this.reopen_dock_of(view, window, cx);
+                    });
+                });
+            }
+        })
+        .detach();
+    }
+
     /// SH: the page's "show again" button: a window that shows nothing is woken (shown,
     /// resized and redrawn); Claude, ChatGPT and Zalo are also started again, which makes the
     /// running program show its window itself. A page without its window opens it again.
@@ -392,7 +445,7 @@ impl Workspace {
             Dock::Docked(handle) if dock::alive(handle) => {
                 page.shown.set(false);
                 dock::wake(handle);
-                if !app.own_window() {
+                if app.single_instance() {
                     cx.background_executor()
                         .spawn(async move {
                             let _ = app.launch(None);
@@ -450,11 +503,20 @@ impl Workspace {
             state.set(Dock::Failed);
             return;
         };
+        if app == DockApp::Tasks {
+            let known = SettingsStore::global(cx)
+                .read(cx)
+                .settings
+                .tasks_exe
+                .clone();
+            dock::set_tasks_exe(known);
+        }
         // The program's window on show is taken as it is, wherever it was installed.
         if !app.own_window()
             && let Some(found) = dock::main_window(app)
         {
             take(found, parent, &state, &styles);
+            remember_exe(app, found, cx);
             return;
         }
         // The windows open now, and those other tabs hold: the new one is none of them.
@@ -477,7 +539,7 @@ impl Workspace {
                 .await;
             if launched.is_err() {
                 dock::unwatch();
-                state.set(if app.own_window() {
+                state.set(if app.own_window() || app == DockApp::Tasks {
                     Dock::NotInstalled
                 } else {
                     Dock::NotRunning
@@ -496,7 +558,10 @@ impl Workspace {
                 if let Some(found) = dock::new_window(app, &before) {
                     dock::unwatch();
                     take(found, parent, &state, &styles);
-                    let _ = this.update(cx, |_, cx| cx.notify());
+                    let _ = this.update(cx, |_, cx| {
+                        remember_exe(app, found, cx);
+                        cx.notify();
+                    });
                     return;
                 }
             }
@@ -679,6 +744,12 @@ impl Workspace {
                 view,
                 cx,
             ),
+            Dock::NotInstalled if page.app == DockApp::Tasks => message(
+                t!("browser.tasks_missing").into_owned(),
+                Some(t!("browser.tasks_pick").into_owned()),
+                view,
+                cx,
+            ),
             Dock::NotInstalled => message(
                 t!("browser.no_brave", app = name).into_owned(),
                 None,
@@ -744,6 +815,22 @@ fn dock_button_look(id: impl Into<gpui::ElementId>, icon: Icon) -> gpui::Statefu
 }
 
 /// Docks `found` into `parent` and records the outcome in the page's state.
+/// SH: where "Quản lý công việc" runs from, kept for next time.
+fn remember_exe(app: DockApp, found: isize, cx: &mut App) {
+    if app != DockApp::Tasks {
+        return;
+    }
+    let Some(exe) = dock::window_exe(found) else {
+        return;
+    };
+    let store = SettingsStore::global(cx);
+    if store.read(cx).settings.tasks_exe.as_ref() != Some(&exe) {
+        store.update(cx, |store, cx| {
+            store.update(|st| st.tasks_exe = Some(exe), cx)
+        });
+    }
+}
+
 fn take(found: isize, parent: isize, state: &Cell<Dock>, styles: &Cell<Option<dock::Styles>>) {
     match dock::dock(found, parent) {
         Some(before) => {
@@ -784,7 +871,14 @@ fn message(
                     .text_color(theme::text())
                     .child(label)
                     .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                        this.reopen_dock_of(view, window, cx);
+                        let missing = this.dock_over(view).is_some_and(|p| {
+                            p.app == DockApp::Tasks && p.dock.get() == Dock::NotInstalled
+                        });
+                        if missing {
+                            this.pick_tasks_exe(view, window, cx);
+                        } else {
+                            this.reopen_dock_of(view, window, cx);
+                        }
                     })),
             )
         })

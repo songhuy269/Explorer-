@@ -1028,6 +1028,22 @@ sys.elevated:
   es: "SH se ejecuta como administrador: Windows no permite arrastrar archivos entre SH y el escritorio u otros programas. Inicie SH normalmente."
   pt-BR: "O SH está sendo executado como administrador: o Windows não permite arrastar arquivos entre ele e a área de trabalho ou outros programas. Inicie o SH normalmente."
   ja: "SH は管理者として実行中です。Windows はデスクトップや他のプログラムとの間のドラッグを許可しません。SH を通常どおり起動してください。"
+browser.tasks_missing:
+  en: "\"Quản lý công việc\" wasn't found. Pick its program file (QuanLyCongViec_App….exe) once."
+  zh-TW: "找不到「Quản lý công việc」。請選擇一次它的程式檔 (QuanLyCongViec_App….exe)。"
+  zh-CN: "找不到“Quản lý công việc”。请选择一次它的程序文件 (QuanLyCongViec_App….exe)。"
+  de: "„Quản lý công việc“ wurde nicht gefunden. Wählen Sie einmal die Programmdatei (QuanLyCongViec_App….exe)."
+  es: "No se encontró «Quản lý công việc». Elija una vez su archivo de programa (QuanLyCongViec_App….exe)."
+  pt-BR: "\"Quản lý công việc\" não foi encontrado. Escolha uma vez o arquivo do programa (QuanLyCongViec_App….exe)."
+  ja: "「Quản lý công việc」が見つかりません。プログラム ファイル (QuanLyCongViec_App….exe) を一度選んでください。"
+browser.tasks_pick:
+  en: "Pick the program file…"
+  zh-TW: "選擇程式檔…"
+  zh-CN: "选择程序文件…"
+  de: "Programmdatei wählen…"
+  es: "Elegir el archivo del programa…"
+  pt-BR: "Escolher o arquivo do programa…"
+  ja: "プログラム ファイルを選ぶ…"
 sel.count:
   en: "%{count} selected"
   zh-TW: 已選取 %{count} 個

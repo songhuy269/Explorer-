@@ -132,7 +132,7 @@ fn title(hwnd: HWND) -> String {
     )
 }
 
-fn process_exe(pid: u32) -> Option<PathBuf> {
+pub(crate) fn process_exe(pid: u32) -> Option<PathBuf> {
     // SAFETY: opening a process for a query only; the handle is closed below.
     let process = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) }.ok()?;
     let mut buf = [0u16; 1024];
