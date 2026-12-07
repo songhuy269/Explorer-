@@ -32,9 +32,9 @@ const FIND_EVERY: Duration = Duration::from_millis(40);
 #[cfg(windows)]
 mod dock {
     pub(crate) use arke_platform::windows::brave_dock::{
-        DockApp, Styles, alive, app_windows, close, close_to_desktop, dock, main_window,
-        new_window, open_admin_powershell, place, set_tasks_exe, undock, unwatch, wake, watch,
-        window_exe,
+        DockApp, Styles, alive, app_windows, ask_close, close, close_to_desktop, dock, main_window,
+        new_window, open_admin_powershell, place, set_tasks_exe, undock, unwatch, unwatch_except,
+        wake, watch, window_exe,
     };
 }
 #[cfg(not(windows))]
@@ -74,6 +74,7 @@ mod dock {
     }
     pub(super) fn watch(_: DockApp, _: HashSet<isize>) {}
     pub(super) fn unwatch() {}
+    pub(super) fn unwatch_except(_: Option<isize>) {}
     pub(super) fn new_window(_: DockApp, _: &HashSet<isize>) -> Option<isize> {
         None
     }
@@ -91,6 +92,7 @@ mod dock {
     pub(super) fn close(_: isize) {}
     pub(super) fn wake(_: isize) {}
     pub(super) fn close_to_desktop(_: isize, _: Styles) {}
+    pub(super) fn ask_close(_: isize) {}
     pub(super) fn set_tasks_exe(_: Option<std::path::PathBuf>) {}
     pub(super) fn window_exe(_: isize) -> Option<std::path::PathBuf> {
         None
@@ -190,6 +192,8 @@ pub(super) struct BrowserView {
     styles: Rc<Cell<Option<dock::Styles>>>,
     /// Whether the window was last shown, so a hidden page hides it once, not every frame.
     shown: Rc<Cell<bool>>,
+    /// SH: Brave was asked to close (its tab's ✕) and the tab waits for its window to go.
+    closing: Rc<Cell<bool>>,
 }
 
 impl BrowserView {
@@ -199,6 +203,7 @@ impl BrowserView {
             app,
             dir: None,
             dock: Rc::new(Cell::new(Dock::Opening)),
+            closing: Rc::new(Cell::new(false)),
             styles: Rc::new(Cell::new(None)),
             shown: Rc::new(Cell::new(false)),
         }
@@ -216,7 +221,10 @@ impl BrowserView {
 impl Drop for BrowserView {
     /// The tab closed (or the window): Brave's window closes; Claude's goes back to the desktop.
     fn drop(&mut self) {
-        if let Dock::Docked(window) = self.dock.get() {
+        if let Dock::Docked(window) = self.dock.get()
+            // Gone, or given back when the program hid it: nothing left to do.
+            && dock::alive(window)
+        {
             match (self.app, self.styles.get()) {
                 // SH: Brave closes as a window of its own, so a question it asks first
                 // ("Close all tabs?") shows in front.
@@ -231,6 +239,68 @@ impl Drop for BrowserView {
 }
 
 impl Workspace {
+    /// SH: a Brave tab's ✕: Brave is asked to close its window where it is, in the tab, so a
+    /// question it asks first ("Close all tabs?") shows over it; the tab closes once the window
+    /// is gone, and stays if the answer was no. `true` when the close waits on Brave.
+    pub(super) fn ask_brave_to_close(
+        &mut self,
+        ix: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(page) = self.pages.browsers.iter().find(|p| {
+            p.app == DockApp::Brave
+                && self.tab_of(&p.owner) == Some(ix)
+                && !self.tabs.get(ix).is_some_and(super::Tab::is_split)
+        }) else {
+            return false;
+        };
+        let Dock::Docked(handle) = page.dock.get() else {
+            return false;
+        };
+        if !dock::alive(handle) {
+            return false;
+        }
+        if page.closing.replace(true) {
+            // Asked already: the question is on screen.
+            return true;
+        }
+        let closing = Rc::clone(&page.closing);
+        let view = page.owner.view;
+        dock::ask_close(handle);
+        let window_handle = window.window_handle();
+        cx.spawn(async move |this, cx| {
+            // Up to two minutes for an answer.
+            for _ in 0..800 {
+                cx.background_executor()
+                    .timer(Duration::from_millis(150))
+                    .await;
+                if Rc::strong_count(&closing) == 1 {
+                    return;
+                }
+                if !dock::alive(handle) {
+                    let _ = cx.update_window(window_handle, |_, window, cx| {
+                        let _ = this.update(cx, |this, cx| {
+                            let tab = this
+                                .pages
+                                .browsers
+                                .iter()
+                                .find(|p| p.owner.view == view)
+                                .and_then(|p| this.tab_of(&p.owner));
+                            if let Some(tab) = tab {
+                                this.close_tab(tab, window, cx);
+                            }
+                        });
+                    });
+                    return;
+                }
+            }
+            closing.set(false);
+        })
+        .detach();
+        true
+    }
+
     /// How many tabs the window has (closing asks first when there are several).
     pub(crate) fn tab_count(&self) -> usize {
         self.tabs.len()
@@ -556,7 +626,7 @@ impl Workspace {
                     return;
                 }
                 if let Some(found) = dock::new_window(app, &before) {
-                    dock::unwatch();
+                    dock::unwatch_except(Some(found));
                     take(found, parent, &state, &styles);
                     let _ = this.update(cx, |_, cx| {
                         remember_exe(app, found, cx);

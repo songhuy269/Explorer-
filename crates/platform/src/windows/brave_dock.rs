@@ -31,12 +31,12 @@ use windows::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWi
 use windows::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::{
     EVENT_OBJECT_HIDE, EVENT_OBJECT_SHOW, EnumWindows, GW_OWNER, GWL_EXSTYLE, GWL_STYLE,
-    GetClassNameW, GetWindow, GetWindowLongPtrW, GetWindowTextLengthW, GetWindowThreadProcessId,
-    HWND_TOP, IsIconic, IsWindow, IsWindowVisible, OBJID_WINDOW, PostMessageW, SW_HIDE, SW_RESTORE,
-    SW_SHOWNA, SW_SHOWNOACTIVATE, SWP_FRAMECHANGED, SWP_HIDEWINDOW, SWP_NOACTIVATE, SWP_SHOWWINDOW,
-    SetWindowLongPtrW, SetWindowPos, ShowWindow, WINEVENT_OUTOFCONTEXT, WM_CLOSE, WS_CAPTION,
-    WS_CHILD, WS_EX_APPWINDOW, WS_EX_TOOLWINDOW, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_POPUP,
-    WS_SYSMENU, WS_THICKFRAME,
+    GetClassNameW, GetClientRect, GetWindow, GetWindowLongPtrW, GetWindowTextLengthW,
+    GetWindowThreadProcessId, HWND_TOP, IsIconic, IsWindow, IsWindowVisible, OBJID_WINDOW,
+    PostMessageW, SW_HIDE, SW_RESTORE, SW_SHOWNA, SW_SHOWNOACTIVATE, SWP_FRAMECHANGED,
+    SWP_HIDEWINDOW, SWP_NOACTIVATE, SWP_SHOWWINDOW, SetWindowLongPtrW, SetWindowPos, ShowWindow,
+    WINEVENT_OUTOFCONTEXT, WM_CLOSE, WS_CAPTION, WS_CHILD, WS_EX_APPWINDOW, WS_EX_TOOLWINDOW,
+    WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_POPUP, WS_SYSMENU, WS_THICKFRAME,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     EVENT_OBJECT_LOCATIONCHANGE, GWLP_HWNDPARENT, GetWindowRect, SWP_NOMOVE, SWP_NOSIZE,
@@ -513,7 +513,7 @@ unsafe extern "system" fn on_show(
 /// Starts watching for `app`'s next new window (any not in `before`), to catch and hide it as it
 /// shows. Replaces a watch already running. UI thread.
 pub fn watch(app: DockApp, before: HashSet<isize>) {
-    unwatch();
+    unwatch_except(None);
     // SAFETY: an out-of-context hook with a callback that lives for the program; it is removed
     // by `unwatch`.
     let hook = unsafe {
@@ -537,15 +537,67 @@ pub fn watch(app: DockApp, before: HashSet<isize>) {
     });
 }
 
-/// Stops the watch. UI thread.
+/// Stops the watch; the windows it caught and hid are let go ([`unwatch_except`]). UI thread.
 pub fn unwatch() {
-    if let Some(watch) = WATCH.with_borrow_mut(Option::take)
-        && !watch.hook.is_invalid()
-    {
+    unwatch_except(None);
+}
+
+/// SH: stops the watch, keeping `keep` (the window the tab takes) hidden for docking. Any other
+/// window it caught was hidden as it showed and would stay hidden for good, its tabs with it:
+/// a new Brave window made for the tab is closed, another program's is shown again.
+pub fn unwatch_except(keep: Option<isize>) {
+    let Some(watch) = WATCH.with_borrow_mut(Option::take) else {
+        return;
+    };
+    if !watch.hook.is_invalid() {
         // SAFETY: the hook was set by `watch` and is removed once.
         let _ = unsafe { UnhookWinEvent(watch.hook) };
     }
+    for &caught in &watch.caught {
+        if Some(caught) == keep || DOCKED.with_borrow(|d| d.contains_key(&caught)) {
+            continue;
+        }
+        let window = hwnd(caught);
+        // SAFETY: plain window calls on a handle; a window gone makes them fail, ignored.
+        unsafe {
+            if watch.app.own_window() {
+                let _ = PostMessageW(Some(window), WM_CLOSE, WPARAM(0), LPARAM(0));
+            } else {
+                let _ = ShowWindow(window, SW_SHOWNA);
+            }
+        }
+    }
 }
+
+/// SH: as SH quits, every docked window goes back to being a window of its own where it is
+/// (Brave's and PowerShell's then close, as their tab would have them): none is left hidden and
+/// owned by a window that is gone, with its tabs still open. UI thread.
+pub fn release_all() {
+    unwatch();
+    let all: Vec<(isize, Styles)> =
+        DOCKED.with_borrow(|d| d.iter().map(|(&w, v)| (w, v.styles)).collect());
+    for (raw, styles) in all {
+        let window = hwnd(raw);
+        let name = process_name(window).unwrap_or_default();
+        if name == "brave.exe" {
+            close_to_desktop(raw, styles);
+        } else if DockApp::PowerShell.processes().contains(&name.as_str()) {
+            close(raw);
+        } else {
+            let mut at = RECT::default();
+            // SAFETY: a plain query on a handle; a window gone makes it fail.
+            let size = if unsafe { GetWindowRect(window, &raw mut at) }.is_ok() {
+                (at.left, at.top, at.right - at.left, at.bottom - at.top)
+            } else {
+                GIVEN_BACK
+            };
+            undock(raw, styles, size);
+        }
+    }
+}
+
+/// Where a window given back goes when its place isn't known.
+const GIVEN_BACK: (i32, i32, i32, i32) = (120, 120, 1280, 860);
 
 /// `app`'s new window (not in `before`): the one the watch caught, or one found showing.
 pub fn new_window(app: DockApp, before: &HashSet<isize>) -> Option<isize> {
@@ -800,6 +852,16 @@ pub fn dock(child: isize, parent: isize) -> Option<Styles> {
         let _ = ShowWindow(child, SW_HIDE);
         let style = GetWindowLongPtrW(child, GWL_STYLE);
         let ex = GetWindowLongPtrW(child, GWL_EXSTYLE);
+        // SH: a window that draws its own title bar (Claude, ChatGPT: its client area is the
+        // whole window) keeps its styles: without its frame styles, Chromium (Electron) placed
+        // clicks and the text caret off from the pointer. One with Windows' title bar (and
+        // Brave, as before) loses its frame.
+        let (mut outer, mut inner) = (RECT::default(), RECT::default());
+        let own_frame = process_name(child).as_deref() != Some("brave.exe")
+            && GetWindowRect(child, &raw mut outer).is_ok()
+            && GetClientRect(child, &raw mut inner).is_ok()
+            && (outer.right - outer.left) - (inner.right - inner.left) <= 2
+            && (outer.bottom - outer.top) - (inner.bottom - inner.top) <= 2;
         let frame = (WS_CAPTION
             | WS_THICKFRAME
             | WS_SYSMENU
@@ -807,7 +869,9 @@ pub fn dock(child: isize, parent: isize) -> Option<Styles> {
             | WS_MAXIMIZEBOX
             | WS_CHILD)
             .0 as isize;
-        let _ = SetWindowLongPtrW(child, GWL_STYLE, (style & !frame) | WS_POPUP.0 as isize);
+        if !own_frame {
+            let _ = SetWindowLongPtrW(child, GWL_STYLE, (style & !frame) | WS_POPUP.0 as isize);
+        }
         // Off the taskbar: it is part of Arke now (an owned window has no button of its own).
         let _ = SetWindowLongPtrW(child, GWL_EXSTYLE, ex & !(WS_EX_APPWINDOW.0 as isize));
         let _ = SetWindowLongPtrW(child, GWLP_HWNDPARENT, owner);
@@ -1002,6 +1066,17 @@ pub fn close_to_desktop(child: isize, styles: Styles) {
 }
 
 /// Asks the docked window to close, as its close button would.
+/// SH: asks the docked window to close and leaves it docked: a question it asks first
+/// ("Close all tabs?") shows over it, in the tab, and a "No" leaves everything as it was.
+pub fn ask_close(child: isize) {
+    use windows::Win32::UI::WindowsAndMessaging::{ASFW_ANY, AllowSetForegroundWindow};
+    // SAFETY: plain calls; posting to a window gone fails, ignored.
+    unsafe {
+        let _ = AllowSetForegroundWindow(ASFW_ANY);
+        let _ = PostMessageW(Some(hwnd(child)), WM_CLOSE, WPARAM(0), LPARAM(0));
+    }
+}
+
 pub fn close(child: isize) {
     forget(child);
     // SAFETY: posting a message to a window handle; a window gone makes it fail, ignored.

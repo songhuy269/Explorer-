@@ -600,6 +600,10 @@ fn app_main(mut args: Args) {
                 update_quiet::on_quit(cx);
                 // SH: the taskbar SH hid comes back.
                 sys_strip::give_back_taskbar(cx);
+                // SH: docked programs go back to being windows of their own (Brave's close),
+                // none left hidden behind a window that is gone.
+                #[cfg(windows)]
+                arke_platform::windows::brave_dock::release_all();
                 platform::sys::before_quit();
                 // The process ends right after: the last lines (why it quit) go in the file first.
                 crashlog::flush(Duration::from_millis(200));

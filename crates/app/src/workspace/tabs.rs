@@ -257,6 +257,10 @@ impl Workspace {
         if ix >= self.tabs.len() {
             return;
         }
+        // SH: Brave is asked first; the tab closes once its window has gone.
+        if self.ask_brave_to_close(ix, window, cx) {
+            return;
+        }
         if self.tabs.len() == 1 {
             // By default the last tab closes the window, like File Explorer and browsers (#98).
             // The session keeps it, Home included, for the next start. The setting can keep the
