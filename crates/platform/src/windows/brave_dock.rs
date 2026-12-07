@@ -63,6 +63,8 @@ pub enum DockApp {
     /// SH: "Quản lý công việc" (songhuy269/quanlycv), a portable program run from its own
     /// folder (its data sits beside it): found where it was last seen, or picked once.
     Tasks,
+    /// SH: Notepad++ (one window, its files in tabs of its own).
+    NotepadPp,
 }
 
 /// SH: where "Quản lý công việc" is, as SH last saw or was told it.
@@ -155,6 +157,7 @@ impl DockApp {
             Self::Zalo => &["zalo.exe"],
             Self::PowerShell => &["conhost.exe", "openconsole.exe", "powershell.exe"],
             Self::Tasks => &[],
+            Self::NotepadPp => &["notepad++.exe"],
         }
     }
 
@@ -172,6 +175,7 @@ impl DockApp {
             Self::Brave => Some(CHROME_CLASS),
             Self::PowerShell => Some("ConsoleWindowClass"),
             Self::Claude | Self::ChatGpt | Self::Zalo | Self::Tasks => None,
+            Self::NotepadPp => Some("Notepad++"),
         }
     }
 
@@ -184,6 +188,7 @@ impl DockApp {
             Self::Zalo => "Zalo",
             Self::PowerShell => "Windows PowerShell",
             Self::Tasks => "QuanLyCongViec",
+            Self::NotepadPp => "Notepad++",
         }
     }
 
@@ -196,7 +201,10 @@ impl DockApp {
     /// Whether starting it again while it runs shows its window instead of a second copy
     /// (Claude, ChatGPT, Zalo). "Quản lý công việc" would open a second copy on the same data.
     pub const fn single_instance(self) -> bool {
-        matches!(self, Self::Claude | Self::ChatGpt | Self::Zalo)
+        matches!(
+            self,
+            Self::Claude | Self::ChatGpt | Self::Zalo | Self::NotepadPp
+        )
     }
 
     /// Where the program is installed, when it is a plain install SH can start directly.
@@ -239,6 +247,11 @@ impl DockApp {
             // The Microsoft Store's: started through the Start menu.
             Self::ChatGpt => None,
             Self::PowerShell => None,
+            Self::NotepadPp => ["ProgramW6432", "ProgramFiles", "ProgramFiles(x86)"]
+                .iter()
+                .filter_map(std::env::var_os)
+                .map(|root| PathBuf::from(root).join(r"Notepad++\notepad++.exe"))
+                .find(|path| path.is_file()),
             Self::Tasks => {
                 // The newest build in the folder it was last seen in (a new one dropped beside
                 // it is taken), else a search.

@@ -402,6 +402,8 @@ pub(crate) enum SessionPage {
     Powershell,
     /// SH: "Quản lý công việc".
     Tasks,
+    /// SH: Notepad++.
+    Notepadpp,
 }
 
 const fn half() -> f32 {

@@ -52,13 +52,17 @@ mod dock {
         Zalo,
         PowerShell,
         Tasks,
+        NotepadPp,
     }
     impl DockApp {
         pub(crate) const fn own_window(self) -> bool {
             matches!(self, Self::Brave | Self::PowerShell)
         }
         pub(crate) const fn single_instance(self) -> bool {
-            matches!(self, Self::Claude | Self::ChatGpt | Self::Zalo)
+            matches!(
+                self,
+                Self::Claude | Self::ChatGpt | Self::Zalo | Self::NotepadPp
+            )
         }
         pub(crate) fn launch(self, _: Option<&std::path::Path>) -> std::io::Result<()> {
             Err(std::io::ErrorKind::Unsupported.into())
@@ -113,15 +117,17 @@ pub(super) const fn app_name(app: DockApp) -> &'static str {
         DockApp::Zalo => "Zalo",
         DockApp::PowerShell => "PowerShell",
         DockApp::Tasks => "Quản lý công việc",
+        DockApp::NotepadPp => "Notepad++",
     }
 }
 
 /// The programs the Apps menu offers (Brave has its own button).
-pub(super) const MENU_APPS: [DockApp; 5] = [
+pub(super) const MENU_APPS: [DockApp; 6] = [
     DockApp::Claude,
     DockApp::ChatGpt,
     DockApp::Zalo,
     DockApp::Tasks,
+    DockApp::NotepadPp,
     DockApp::PowerShell,
 ];
 
@@ -135,6 +141,7 @@ pub(super) const fn session_page(app: DockApp) -> crate::settings::SessionPage {
         DockApp::Zalo => SessionPage::Zalo,
         DockApp::PowerShell => SessionPage::Powershell,
         DockApp::Tasks => SessionPage::Tasks,
+        DockApp::NotepadPp => SessionPage::Notepadpp,
     }
 }
 
@@ -147,6 +154,7 @@ pub(super) const fn app_of_page(page: crate::settings::SessionPage) -> Option<Do
         SessionPage::Zalo => Some(DockApp::Zalo),
         SessionPage::Powershell => Some(DockApp::PowerShell),
         SessionPage::Tasks => Some(DockApp::Tasks),
+        SessionPage::Notepadpp => Some(DockApp::NotepadPp),
         SessionPage::Settings | SessionPage::Recycle => None,
     }
 }
@@ -158,6 +166,7 @@ pub(super) const fn app_icon(app: DockApp) -> Icon {
         DockApp::Claude | DockApp::ChatGpt | DockApp::Zalo => Icon::Feedback,
         DockApp::PowerShell => Icon::Terminal,
         DockApp::Tasks => Icon::Calendar,
+        DockApp::NotepadPp => Icon::FtText,
     }
 }
 
