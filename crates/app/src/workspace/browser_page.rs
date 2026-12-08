@@ -83,7 +83,7 @@ mod dock {
     pub(super) fn exists(_: isize) -> bool {
         false
     }
-    pub(super) fn quit(_: isize, _: Styles, _: DockApp) {}
+    pub(super) fn quit(_: isize, _: Styles, _: DockApp, _: bool) {}
     pub(super) fn new_window(_: DockApp, _: &HashSet<isize>) -> Option<isize> {
         None
     }
@@ -258,7 +258,7 @@ impl Drop for BrowserView {
                     if self.keep_app.get() {
                         dock::undock(window, styles, GIVEN_BACK_AT);
                     } else {
-                        dock::quit(window, styles, app);
+                        dock::quit(window, styles, app, false);
                     }
                 }
                 _ => dock::close(window),

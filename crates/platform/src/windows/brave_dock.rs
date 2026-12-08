@@ -32,11 +32,12 @@ use windows::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::{
     EVENT_OBJECT_HIDE, EVENT_OBJECT_SHOW, EnumWindows, GW_OWNER, GWL_EXSTYLE, GWL_STYLE,
     GetClassNameW, GetClientRect, GetWindow, GetWindowLongPtrW, GetWindowTextLengthW,
-    GetWindowThreadProcessId, HWND_TOP, IsIconic, IsWindow, IsWindowVisible, OBJID_WINDOW,
-    PostMessageW, SW_HIDE, SW_RESTORE, SW_SHOWNA, SW_SHOWNOACTIVATE, SWP_FRAMECHANGED,
-    SWP_HIDEWINDOW, SWP_NOACTIVATE, SWP_SHOWWINDOW, SetWindowLongPtrW, SetWindowPos, ShowWindow,
-    WINEVENT_OUTOFCONTEXT, WM_CLOSE, WS_CAPTION, WS_CHILD, WS_EX_APPWINDOW, WS_EX_TOOLWINDOW,
-    WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_POPUP, WS_SYSMENU, WS_THICKFRAME,
+    GetWindowThreadProcessId, HWND_TOP, IsIconic, IsWindow, IsWindowVisible, IsZoomed,
+    OBJID_WINDOW, PostMessageW, SW_HIDE, SW_RESTORE, SW_SHOWNA, SW_SHOWNOACTIVATE,
+    SWP_FRAMECHANGED, SWP_HIDEWINDOW, SWP_NOACTIVATE, SWP_SHOWWINDOW, SetWindowLongPtrW,
+    SetWindowPos, ShowWindow, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WM_CLOSE, WS_CAPTION,
+    WS_CHILD, WS_EX_APPWINDOW, WS_EX_TOOLWINDOW, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_POPUP,
+    WS_SYSMENU, WS_THICKFRAME,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     EVENT_OBJECT_LOCATIONCHANGE, GWLP_HWNDPARENT, GetWindowRect, SWP_NOMOVE, SWP_NOSIZE,
@@ -634,7 +635,7 @@ pub fn release_all() {
         .find(|a| a.is_process(&name))
         {
             // As their tab closing would: they quit with SH.
-            quit(raw, styles, app);
+            quit(raw, styles, app, true);
         } else {
             let mut at = RECT::default();
             // SAFETY: a plain query on a handle; a window gone makes it fail.
@@ -755,20 +756,36 @@ fn guard() {
     if GUARD.get().is_some() {
         return;
     }
-    // SAFETY: an out-of-context hook with a callback that lives for the program.
-    let hook = unsafe {
-        SetWinEventHook(
-            EVENT_OBJECT_SHOW,
-            EVENT_OBJECT_LOCATIONCHANGE,
-            None,
-            Some(on_guard),
-            0,
-            0,
-            WINEVENT_OUTOFCONTEXT,
+    // SH: shows and hides, and moves: not the events between them (focus, selection, state),
+    // which a file dialog or a list sends by the thousand and each came through SH's UI thread
+    // (a ChatGPT "Add files" dialog froze for long while docked). SH's own events are skipped.
+    let flags = WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS;
+    // SAFETY: out-of-context hooks with a callback that lives for the program.
+    let (shows, moves) = unsafe {
+        (
+            SetWinEventHook(
+                EVENT_OBJECT_SHOW,
+                EVENT_OBJECT_HIDE,
+                None,
+                Some(on_guard),
+                0,
+                0,
+                flags,
+            ),
+            SetWinEventHook(
+                EVENT_OBJECT_LOCATIONCHANGE,
+                EVENT_OBJECT_LOCATIONCHANGE,
+                None,
+                Some(on_guard),
+                0,
+                0,
+                flags,
+            ),
         )
     };
-    if !hook.is_invalid() {
-        GUARD.set(Some(hook));
+    let _ = moves;
+    if !shows.is_invalid() {
+        GUARD.set(Some(shows));
     }
 }
 
@@ -820,8 +837,14 @@ fn put(child: isize, owner: isize, at: (i32, i32, i32, i32)) {
         let window = self::hwnd(child);
         let visible = IsWindowVisible(window).as_bool();
         let iconic = IsIconic(window).as_bool();
-        if there && visible && !iconic {
+        let zoomed = IsZoomed(window).as_bool();
+        if there && visible && !iconic && !zoomed {
             return;
+        }
+        // SH: maximized by itself (a double click on its own title bar): back to normal, or it
+        // keeps a full-screen size of its own under the tab's place, drawn wrong.
+        if zoomed {
+            let _ = ShowWindow(window, SW_SHOWNOACTIVATE);
         }
         // SH: minimized (Show desktop, the program's own minimize), it comes back first.
         if iconic {
@@ -1142,21 +1165,48 @@ pub fn ask_close(child: isize) {
 /// is and is asked to close, so a question it asks first ("Save changes?") shows in front; a
 /// program whose close button only hides it in the notification area (Claude, ChatGPT, Zalo)
 /// has its processes ended two seconds later, by a command that outlives SH (SH may be quitting).
-pub fn quit(child: isize, styles: Styles, app: DockApp) {
+pub fn quit(child: isize, styles: Styles, app: DockApp, at_exit: bool) {
+    let pid = pid_of(hwnd(child));
     close_to_desktop(child, styles);
-    if app.lingers() {
+    if !app.lingers() || pid == 0 {
+        return;
+    }
+    if at_exit {
+        // SH is going: a command of its own ends that one process (and its children) later.
         use std::os::windows::process::CommandExt as _;
         const NO_WINDOW: u32 = 0x0800_0000;
-        for name in app.processes() {
-            let _ = std::process::Command::new(system32().join("cmd.exe"))
-                .arg("/c")
-                .arg(format!(
-                    "ping -n 3 127.0.0.1 >nul & taskkill /F /T /IM {name} >nul 2>&1"
-                ))
-                .creation_flags(NO_WINDOW)
-                .spawn();
-        }
+        let _ = std::process::Command::new(system32().join("cmd.exe"))
+            .arg("/c")
+            .arg(format!(
+                "ping -n 4 127.0.0.1 >nul & taskkill /F /T /PID {pid} >nul 2>&1"
+            ))
+            .creation_flags(NO_WINDOW)
+            .spawn();
+        return;
     }
+    // Only that process, and only if its window is still hidden and nobody's (a tab opened
+    // again meanwhile docks the same window: it then stays). Ending every Claude process by
+    // name killed a Claude just docked again, and froze its tab.
+    let _ = std::thread::Builder::new()
+        .name("dock-quit".into())
+        .spawn(move || {
+            std::thread::sleep(std::time::Duration::from_secs(3));
+            let window = hwnd(child);
+            // SAFETY: plain queries on a handle; a window gone answers false.
+            let left = unsafe {
+                IsWindow(Some(window)).as_bool()
+                    && !IsWindowVisible(window).as_bool()
+                    && GetWindow(window, GW_OWNER).is_err()
+            };
+            if left && pid_of(window) == pid {
+                use std::os::windows::process::CommandExt as _;
+                const NO_WINDOW: u32 = 0x0800_0000;
+                let _ = std::process::Command::new(system32().join("taskkill.exe"))
+                    .args(["/F", "/T", "/PID", &pid.to_string()])
+                    .creation_flags(NO_WINDOW)
+                    .status();
+            }
+        });
 }
 
 /// Asks the docked window to close, as its close button would.
