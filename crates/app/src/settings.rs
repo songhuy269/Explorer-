@@ -404,6 +404,8 @@ pub(crate) enum SessionPage {
     Tasks,
     /// SH: Notepad++.
     Notepadpp,
+    /// SH: Claude's website for a second account.
+    Claude2,
 }
 
 const fn half() -> f32 {

@@ -65,6 +65,9 @@ pub enum DockApp {
     Tasks,
     /// SH: Notepad++ (one window, its files in tabs of its own).
     NotepadPp,
+    /// SH: Claude's website in a Brave app window with a profile of its own, for a second
+    /// Claude account beside the Claude app's (each keeps its own sign-in).
+    Claude2,
 }
 
 /// SH: where "Quản lý công việc" is, as SH last saw or was told it.
@@ -158,6 +161,7 @@ impl DockApp {
             Self::PowerShell => &["conhost.exe", "openconsole.exe", "powershell.exe"],
             Self::Tasks => &[],
             Self::NotepadPp => &["notepad++.exe"],
+            Self::Claude2 => &["brave.exe"],
         }
     }
 
@@ -172,7 +176,7 @@ impl DockApp {
     /// The window class its main windows must have, if one is required.
     const fn class(self) -> Option<&'static str> {
         match self {
-            Self::Brave => Some(CHROME_CLASS),
+            Self::Brave | Self::Claude2 => Some(CHROME_CLASS),
             Self::PowerShell => Some("ConsoleWindowClass"),
             Self::Claude | Self::ChatGpt | Self::Zalo | Self::Tasks => None,
             Self::NotepadPp => Some("Notepad++"),
@@ -182,7 +186,7 @@ impl DockApp {
     /// Its name in the Start menu, to open it from there (`Get-StartApps`).
     const fn start_name(self) -> &'static str {
         match self {
-            Self::Brave => "Brave",
+            Self::Brave | Self::Claude2 => "Brave",
             Self::Claude => "Claude",
             Self::ChatGpt => "ChatGPT",
             Self::Zalo => "Zalo",
@@ -195,7 +199,13 @@ impl DockApp {
     /// Whether the tab opens a window of its own (Brave), or takes the program's one main
     /// window (Claude).
     pub const fn own_window(self) -> bool {
-        matches!(self, Self::Brave | Self::PowerShell)
+        matches!(self, Self::Brave | Self::PowerShell | Self::Claude2)
+    }
+
+    /// SH: whether its close button only hides it in the notification area, so closing its
+    /// tab ends its processes too.
+    pub const fn lingers(self) -> bool {
+        matches!(self, Self::Claude | Self::ChatGpt | Self::Zalo)
     }
 
     /// Whether starting it again while it runs shows its window instead of a second copy
@@ -224,6 +234,7 @@ impl DockApp {
                 .map(|root| PathBuf::from(root).join(TAIL))
                 .find(|path| path.is_file())
             }
+            Self::Claude2 => Self::Brave.exe(),
             Self::Claude => {
                 // Installed per user: the launcher at the top, the app in `app-<version>`.
                 let root = local()?.join("AnthropicClaude");
@@ -296,6 +307,22 @@ impl DockApp {
             }
             if self == Self::Brave {
                 command.arg("--new-window");
+            }
+            if self == Self::Claude2 {
+                // A Brave of its own (its own profile folder, so its own sign-in), showing
+                // claude.ai as an app: no tab strip, no address bar.
+                let profile = std::env::var_os("LOCALAPPDATA")
+                    .map(PathBuf::from)
+                    .unwrap_or_default()
+                    .join("SH")
+                    .join("ClaudeAccount2");
+                let mut dir = std::ffi::OsString::from("--user-data-dir=");
+                dir.push(&profile);
+                command
+                    .arg(dir)
+                    .arg("--no-first-run")
+                    .arg("--no-default-browser-check")
+                    .arg("--app=https://claude.ai/");
             }
             return command.spawn().map(drop);
         }
@@ -596,6 +623,18 @@ pub fn release_all() {
             close_to_desktop(raw, styles);
         } else if DockApp::PowerShell.processes().contains(&name.as_str()) {
             close(raw);
+        } else if let Some(app) = [
+            DockApp::Claude,
+            DockApp::ChatGpt,
+            DockApp::Zalo,
+            DockApp::NotepadPp,
+            DockApp::Tasks,
+        ]
+        .into_iter()
+        .find(|a| a.is_process(&name))
+        {
+            // As their tab closing would: they quit with SH.
+            quit(raw, styles, app);
         } else {
             let mut at = RECT::default();
             // SAFETY: a plain query on a handle; a window gone makes it fail.
@@ -1099,6 +1138,28 @@ pub fn ask_close(child: isize) {
     }
 }
 
+/// SH: a program tab closed: the program quits. Its window goes back to the desktop where it
+/// is and is asked to close, so a question it asks first ("Save changes?") shows in front; a
+/// program whose close button only hides it in the notification area (Claude, ChatGPT, Zalo)
+/// has its processes ended two seconds later, by a command that outlives SH (SH may be quitting).
+pub fn quit(child: isize, styles: Styles, app: DockApp) {
+    close_to_desktop(child, styles);
+    if app.lingers() {
+        use std::os::windows::process::CommandExt as _;
+        const NO_WINDOW: u32 = 0x0800_0000;
+        for name in app.processes() {
+            let _ = std::process::Command::new(system32().join("cmd.exe"))
+                .arg("/c")
+                .arg(format!(
+                    "ping -n 3 127.0.0.1 >nul & taskkill /F /T /IM {name} >nul 2>&1"
+                ))
+                .creation_flags(NO_WINDOW)
+                .spawn();
+        }
+    }
+}
+
+/// Asks the docked window to close, as its close button would.
 pub fn close(child: isize) {
     forget(child);
     // SAFETY: posting a message to a window handle; a window gone makes it fail, ignored.

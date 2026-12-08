@@ -638,7 +638,8 @@ impl Sidebar {
             .collect()
     }
 
-    /// A button that opens a folder here (middle click: in a new tab). Files dropped on it go
+    /// A button that opens a folder in a new tab (SH; Ctrl+click: here; middle click: in the
+    /// background). Files dropped on it go
     /// into the folder, and a drag resting on it opens it, as the drop policy says.
     fn rail_folder(
         &self,
@@ -659,8 +660,15 @@ impl Sidebar {
         rail_button(id, icon_el, label, here)
             .children(place.spring_bar(cx))
             .drop_target(place)
+            // SH: a click opens the folder in a new tab (or brings forward the tab showing it),
+            // leaving the tab in front as it is; Ctrl+click opens it here instead.
             .on_click(self.on_window(move |this, e: &ClickEvent, window, cx| {
-                this.open_clicked(open.clone(), e.modifiers(), window, cx);
+                if e.modifiers().control {
+                    this.navigate_active(open.clone(), window, cx);
+                } else {
+                    let at = this.tabs.len();
+                    this.open_folder_tab(open.clone(), at, true, window, cx);
+                }
             }))
             .on_mouse_down(
                 MouseButton::Middle,

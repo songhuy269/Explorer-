@@ -33,8 +33,8 @@ const FIND_EVERY: Duration = Duration::from_millis(40);
 mod dock {
     pub(crate) use arke_platform::windows::brave_dock::{
         DockApp, Styles, alive, app_windows, ask_close, close, close_to_desktop, dock, exists,
-        main_window, new_window, open_admin_powershell, place, set_tasks_exe, undock, unwatch,
-        unwatch_except, wake, watch, window_exe,
+        main_window, new_window, open_admin_powershell, place, quit, set_tasks_exe, undock,
+        unwatch, unwatch_except, wake, watch, window_exe,
     };
 }
 #[cfg(not(windows))]
@@ -53,10 +53,11 @@ mod dock {
         PowerShell,
         Tasks,
         NotepadPp,
+        Claude2,
     }
     impl DockApp {
         pub(crate) const fn own_window(self) -> bool {
-            matches!(self, Self::Brave | Self::PowerShell)
+            matches!(self, Self::Brave | Self::PowerShell | Self::Claude2)
         }
         pub(crate) const fn single_instance(self) -> bool {
             matches!(
@@ -82,6 +83,7 @@ mod dock {
     pub(super) fn exists(_: isize) -> bool {
         false
     }
+    pub(super) fn quit(_: isize, _: Styles, _: DockApp) {}
     pub(super) fn new_window(_: DockApp, _: &HashSet<isize>) -> Option<isize> {
         None
     }
@@ -121,12 +123,14 @@ pub(super) const fn app_name(app: DockApp) -> &'static str {
         DockApp::PowerShell => "PowerShell",
         DockApp::Tasks => "Quản lý công việc",
         DockApp::NotepadPp => "Notepad++",
+        DockApp::Claude2 => "Claude 2",
     }
 }
 
 /// The programs the Apps menu offers (Brave has its own button).
-pub(super) const MENU_APPS: [DockApp; 6] = [
+pub(super) const MENU_APPS: [DockApp; 7] = [
     DockApp::Claude,
+    DockApp::Claude2,
     DockApp::ChatGpt,
     DockApp::Zalo,
     DockApp::Tasks,
@@ -145,6 +149,7 @@ pub(super) const fn session_page(app: DockApp) -> crate::settings::SessionPage {
         DockApp::PowerShell => SessionPage::Powershell,
         DockApp::Tasks => SessionPage::Tasks,
         DockApp::NotepadPp => SessionPage::Notepadpp,
+        DockApp::Claude2 => SessionPage::Claude2,
     }
 }
 
@@ -158,6 +163,7 @@ pub(super) const fn app_of_page(page: crate::settings::SessionPage) -> Option<Do
         SessionPage::Powershell => Some(DockApp::PowerShell),
         SessionPage::Tasks => Some(DockApp::Tasks),
         SessionPage::Notepadpp => Some(DockApp::NotepadPp),
+        SessionPage::Claude2 => Some(DockApp::Claude2),
         SessionPage::Settings | SessionPage::Recycle => None,
     }
 }
@@ -170,6 +176,7 @@ pub(super) const fn app_icon(app: DockApp) -> Icon {
         DockApp::PowerShell => Icon::Terminal,
         DockApp::Tasks => Icon::Calendar,
         DockApp::NotepadPp => Icon::FtText,
+        DockApp::Claude2 => Icon::Feedback,
     }
 }
 
@@ -206,6 +213,8 @@ pub(super) struct BrowserView {
     shown: Rc<Cell<bool>>,
     /// SH: Brave was asked to close (its tab's ✕) and the tab waits for its window to go.
     closing: Rc<Cell<bool>>,
+    /// SH: the page is replaced by a new one for the same tab: its program stays.
+    keep_app: Cell<bool>,
 }
 
 impl BrowserView {
@@ -216,6 +225,7 @@ impl BrowserView {
             dir: None,
             dock: Rc::new(Cell::new(Dock::Opening)),
             closing: Rc::new(Cell::new(false)),
+            keep_app: Cell::new(false),
             styles: Rc::new(Cell::new(None)),
             shown: Rc::new(Cell::new(false)),
         }
@@ -241,8 +251,15 @@ impl Drop for BrowserView {
                 // SH: Brave closes as a window of its own, so a question it asks first
                 // ("Close all tabs?") shows in front.
                 (DockApp::Brave, Some(styles)) => dock::close_to_desktop(window, styles),
+                // SH: the tab's program quits with it (Claude, Notepad++...), asked as its
+                // own window so a "Save changes?" shows; only when the page is just being
+                // replaced (opened again) is the window given back instead.
                 (app, Some(styles)) if !app.own_window() => {
-                    dock::undock(window, styles, GIVEN_BACK_AT);
+                    if self.keep_app.get() {
+                        dock::undock(window, styles, GIVEN_BACK_AT);
+                    } else {
+                        dock::quit(window, styles, app);
+                    }
                 }
                 _ => dock::close(window),
             }
@@ -561,6 +578,7 @@ impl Workspace {
         // The same tab keeps the page: the owner stays; the old window (if any) goes.
         let old = self.pages.browsers.remove(ix);
         let (owner, app, dir) = (old.owner.clone(), old.app, old.dir.clone());
+        old.keep_app.set(true);
         drop(old);
         let mut page = BrowserView::new(owner, app);
         page.dir = dir;
