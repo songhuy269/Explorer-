@@ -32,9 +32,9 @@ const FIND_EVERY: Duration = Duration::from_millis(40);
 #[cfg(windows)]
 mod dock {
     pub(crate) use arke_platform::windows::brave_dock::{
-        DockApp, Styles, alive, app_windows, ask_close, close, close_to_desktop, dock, main_window,
-        new_window, open_admin_powershell, place, set_tasks_exe, undock, unwatch, unwatch_except,
-        wake, watch, window_exe,
+        DockApp, Styles, alive, app_windows, ask_close, close, close_to_desktop, dock, exists,
+        main_window, new_window, open_admin_powershell, place, set_tasks_exe, undock, unwatch,
+        unwatch_except, wake, watch, window_exe,
     };
 }
 #[cfg(not(windows))]
@@ -79,6 +79,9 @@ mod dock {
     pub(super) fn watch(_: DockApp, _: HashSet<isize>) {}
     pub(super) fn unwatch() {}
     pub(super) fn unwatch_except(_: Option<isize>) {}
+    pub(super) fn exists(_: isize) -> bool {
+        false
+    }
     pub(super) fn new_window(_: DockApp, _: &HashSet<isize>) -> Option<isize> {
         None
     }
@@ -567,6 +570,78 @@ impl Workspace {
         self.start_dock(app, dir, state, styles, window, cx);
     }
 
+    /// SH: looks at the docked windows a few times a second while there are any: one that went
+    /// (closed, or hidden by its program) changes its tab at once, instead of the tab staying
+    /// blank until something else redraws SH. Claude's, ChatGPT's and Zalo's own close button
+    /// only hides their window (they go on in the notification area): such a window is docked
+    /// again, so the button, often pressed by mistake, leaves the tab as it was.
+    fn watch_docks(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        thread_local! {
+            static WATCHED: std::cell::RefCell<HashSet<gpui::EntityId>> =
+                std::cell::RefCell::new(HashSet::new());
+        }
+        let me = cx.entity_id();
+        if !WATCHED.with_borrow_mut(|w| w.insert(me)) {
+            return;
+        }
+        let handle = window.window_handle();
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(400))
+                    .await;
+                let keep = cx
+                    .update_window(handle, |_, window, cx| {
+                        this.update(cx, |this, cx| this.check_docks(window, cx))
+                            .unwrap_or(false)
+                    })
+                    .unwrap_or(false);
+                if !keep {
+                    WATCHED.with_borrow_mut(|w| w.remove(&me));
+                    return;
+                }
+            }
+        })
+        .detach();
+    }
+
+    /// One look of [`Self::watch_docks`]; whether to go on looking.
+    fn check_docks(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        thread_local! {
+            /// When each page last docked its window again, so a program that keeps hiding it
+            /// isn't fought: after one try the tab says it closed.
+            static AGAIN: std::cell::RefCell<std::collections::HashMap<gpui::EntityId, std::time::Instant>> =
+                std::cell::RefCell::new(std::collections::HashMap::new());
+        }
+        if self.pages.browsers.is_empty() {
+            return false;
+        }
+        let lost: Vec<(gpui::EntityId, DockApp, bool)> = self
+            .pages
+            .browsers
+            .iter()
+            .filter_map(|page| match page.dock.get() {
+                Dock::Docked(w) if !dock::alive(w) => {
+                    Some((page.owner.view, page.app, dock::exists(w)))
+                }
+                _ => None,
+            })
+            .collect();
+        for (view, app, exists) in lost {
+            let recent = AGAIN.with_borrow(|a| {
+                a.get(&view)
+                    .is_some_and(|at| at.elapsed() < Duration::from_secs(10))
+            });
+            if app.single_instance() && exists && !recent {
+                AGAIN.with_borrow_mut(|a| a.insert(view, std::time::Instant::now()));
+                self.reopen_dock_of(view, window, cx);
+            } else {
+                cx.notify();
+            }
+        }
+        true
+    }
+
     /// Finds or starts `app`'s window for the page whose state is `state`, and docks it.
     fn start_dock(
         &mut self,
@@ -578,6 +653,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         cx.notify();
+        self.watch_docks(window, cx);
         let Some(parent) = crate::shell::window_ref(window).map(crate::shell::WindowRef::raw)
         else {
             state.set(Dock::Failed);

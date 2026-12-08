@@ -936,9 +936,12 @@ pub fn undock(child: isize, styles: Styles, at: (i32, i32, i32, i32)) {
             at.1,
             at.2.max(320),
             at.3.max(240),
-            SWP_FRAMECHANGED | SWP_SHOWWINDOW,
+            SWP_FRAMECHANGED,
         );
+        // Shown with ShowWindow so the program hears it and paints (see `put`).
+        let _ = ShowWindow(child, SW_SHOWNA);
     }
+    wake(child.0 as isize);
 }
 
 /// Puts the docked window at `x, y` in its owner's client area (physical pixels) at
@@ -981,6 +984,12 @@ pub fn alive(child: isize) -> bool {
     unsafe { IsWindow(Some(hwnd(child))) }.as_bool()
         // SH: given back when it hid itself ([`on_guard`]): no longer the tab's.
         && DOCKED.with_borrow(|d| d.contains_key(&child))
+}
+
+/// Whether the window still exists, docked or not (a hidden one too).
+pub fn exists(child: isize) -> bool {
+    // SAFETY: IsWindow accepts any handle.
+    unsafe { IsWindow(Some(hwnd(child))) }.as_bool()
 }
 
 /// The window is no longer docked here.
