@@ -913,6 +913,8 @@ pub(crate) struct Settings {
     pub(crate) taskbar_autohide_before: bool,
     /// SH: where "Quản lý công việc" runs from (seen running, or picked).
     pub(crate) tasks_exe: Option<PathBuf>,
+    /// SH: web links open in a Brave tab in SH (SH picked as the browser in Windows' settings).
+    pub(crate) links_in_sh: bool,
     /// Sidebar sections collapsed to their heading. Before 0.8 only This PC could collapse
     /// (`this_pc_collapsed`, see [`Settings::migrate_this_pc_collapsed`]).
     #[serde(deserialize_with = "known_sections")]
@@ -1193,6 +1195,7 @@ impl Default for Settings {
             taskbar_hidden: false,
             taskbar_autohide_before: false,
             tasks_exe: None,
+            links_in_sh: false,
             collapsed_sections: Vec::new(),
             hidden_sections: Vec::new(),
             font: String::new(),

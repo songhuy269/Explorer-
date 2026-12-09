@@ -71,6 +71,33 @@ pub enum DockApp {
     Claude2,
 }
 
+/// SH: a link the next Brave window SH opens shows (see [`open_url_next`]).
+static PENDING_URL: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+/// SH: the next Brave tab SH opens shows `url` instead of a new tab page.
+pub fn open_url_next(url: String) {
+    if let Ok(mut pending) = PENDING_URL.lock() {
+        *pending = Some(url);
+    }
+}
+
+/// SH: opens `url` in the docked Brave window `child`: the window is made Brave's last active
+/// one, then Brave is handed the link, which it opens as a tab there. Off the UI thread.
+pub fn open_url_in(child: isize, url: String) {
+    use windows::Win32::UI::WindowsAndMessaging::SetForegroundWindow;
+    // SAFETY: a plain window call; SH is in front (it just handled the link).
+    let _ = unsafe { SetForegroundWindow(hwnd(child)) };
+    let Some(exe) = DockApp::Brave.exe() else {
+        return;
+    };
+    let _ = std::thread::Builder::new()
+        .name("brave-link".into())
+        .spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(150));
+            let _ = std::process::Command::new(exe).arg(url).spawn();
+        });
+}
+
 /// SH: where "Quản lý công việc" is, as SH last saw or was told it.
 static TASKS_EXE: std::sync::Mutex<Option<PathBuf>> = std::sync::Mutex::new(None);
 
@@ -308,6 +335,10 @@ impl DockApp {
             }
             if self == Self::Brave {
                 command.arg("--new-window");
+                // SH: a link opened in SH (SH as the default browser) opens in the new window.
+                if let Some(url) = PENDING_URL.lock().ok().and_then(|mut u| u.take()) {
+                    command.arg(url);
+                }
             }
             if self == Self::Claude2 {
                 // A Brave of its own (its own profile folder, so its own sign-in), showing
@@ -932,11 +963,16 @@ pub fn dock(child: isize, parent: isize) -> Option<Styles> {
         // clicks and the text caret off from the pointer. One with Windows' title bar (and
         // Brave, as before) loses its frame.
         let (mut outer, mut inner) = (RECT::default(), RECT::default());
-        let own_frame = process_name(child).as_deref() != Some("brave.exe")
-            && GetWindowRect(child, &raw mut outer).is_ok()
-            && GetClientRect(child, &raw mut inner).is_ok()
-            && (outer.right - outer.left) - (inner.right - inner.left) <= 2
-            && (outer.bottom - outer.top) - (inner.bottom - inner.top) <= 2;
+        let name = process_name(child).unwrap_or_default();
+        // Claude, ChatGPT and Zalo (Electron, their own title bars) always keep theirs: measured
+        // on a window just made (after signing in), the test below could take one for framed.
+        let electron = matches!(name.as_str(), "claude.exe" | "chatgpt.exe" | "zalo.exe");
+        let own_frame = electron
+            || name != "brave.exe"
+                && GetWindowRect(child, &raw mut outer).is_ok()
+                && GetClientRect(child, &raw mut inner).is_ok()
+                && (outer.right - outer.left) - (inner.right - inner.left) <= 2
+                && (outer.bottom - outer.top) - (inner.bottom - inner.top) <= 2;
         let frame = (WS_CAPTION
             | WS_THICKFRAME
             | WS_SYSMENU

@@ -109,6 +109,10 @@ pub(crate) enum Request {
     Run {
         id: String,
     },
+    /// SH: a web link, opened in a Brave tab in SH (SH registered as a browser).
+    OpenUrl {
+        url: String,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -198,6 +202,15 @@ pub(crate) fn parse(bytes: &[u8]) -> Result<Request, ApiError> {
         },
         "commands" => Ok(Request::Commands),
         "open" => parse_open(object),
+        "open_url" => match object.get("url") {
+            Some(Value::String(url))
+                if url.starts_with("http://") || url.starts_with("https://") =>
+            {
+                Ok(Request::OpenUrl { url: url.clone() })
+            }
+            Some(_) => Err(bad("\"url\" is not an http or https link")),
+            None => Err(bad("\"url\" is missing")),
+        },
         "run" => match object.get("id") {
             Some(Value::String(id)) => Ok(Request::Run { id: id.clone() }),
             None => Err(bad("\"id\" is missing")),
@@ -266,6 +279,7 @@ pub(crate) fn encode_request(request: &Request) -> String {
             "select": select,
         }),
         Request::Run { id } => json!({ "v": VERSION, "cmd": "run", "id": id }),
+        Request::OpenUrl { url } => json!({ "v": VERSION, "cmd": "open_url", "url": url }),
     };
     value.to_string()
 }
@@ -403,6 +417,10 @@ pub(crate) enum Action {
         target: Target,
         id: &'static str,
     },
+    OpenUrl {
+        target: Target,
+        url: String,
+    },
 }
 
 /// What a path is, as far as could be told in time.
@@ -491,6 +509,7 @@ fn respond(
                 }),
             ))
         }
+        Request::OpenUrl { url } => Ok((ok_json(), Some(Action::OpenUrl { target, url }))),
         Request::Run { id } => {
             let Some(command) = crate::commands::find(&id) else {
                 return Err(ApiError::new(

@@ -1044,6 +1044,22 @@ browser.tasks_pick:
   es: "Elegir el archivo del programa…"
   pt-BR: "Escolher o arquivo do programa…"
   ja: "プログラム ファイルを選ぶ…"
+settings.links_in_sh:
+  en: "Open web links in a Brave tab in SH"
+  zh-TW: "在 SH 的 Brave 分頁中開啟網頁連結"
+  zh-CN: "在 SH 的 Brave 标签页中打开网页链接"
+  de: "Weblinks in einem Brave-Tab in SH öffnen"
+  es: "Abrir enlaces web en una pestaña de Brave en SH"
+  pt-BR: "Abrir links da web em uma aba do Brave no SH"
+  ja: "Web リンクを SH の Brave タブで開く"
+settings.links_in_sh_desc:
+  en: "Windows' Default apps opens: pick SH as the web browser (or another one to turn this off)."
+  zh-TW: "將開啟 Windows 的預設應用程式：選擇 SH 作為網頁瀏覽器 (或選擇其他瀏覽器以關閉)。"
+  zh-CN: "将打开 Windows 的默认应用：选择 SH 作为 Web 浏览器 (或选择其他浏览器以关闭)。"
+  de: "Die Standard-Apps von Windows öffnen sich: Wählen Sie SH als Webbrowser (oder einen anderen zum Ausschalten)."
+  es: "Se abren las aplicaciones predeterminadas de Windows: elija SH como navegador web (u otro para desactivarlo)."
+  pt-BR: "Os aplicativos padrão do Windows abrem: escolha o SH como navegador (ou outro para desativar)."
+  ja: "Windows の既定のアプリが開きます。Web ブラウザーとして SH を選んでください (オフにするには別のものを選択)。"
 sel.count:
   en: "%{count} selected"
   zh-TW: 已選取 %{count} 個

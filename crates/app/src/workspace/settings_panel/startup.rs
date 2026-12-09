@@ -68,6 +68,18 @@ pub(super) fn draw(p: &Page<'_>, _cx: &mut Context<SettingsPanel>) -> Vec<AnyEle
                 st.confirm_close_tabs = !st.confirm_close_tabs;
             }),
         ),
+        // SH: links in a Brave tab: Windows' Default apps opens to pick SH as the browser (on) or
+        // another one again (off).
+        card(
+            Icon::Globe,
+            t!("settings.links_in_sh"),
+            Some(t!("settings.links_in_sh_desc")),
+            switch("links-in-sh", s.links_in_sh, |st| {
+                st.links_in_sh = !st.links_in_sh;
+                #[cfg(windows)]
+                arke_platform::windows::link_handler::open_default_apps();
+            }),
+        ),
         // SH: the title bar's clock, program buttons and taskbar button (`sys_strip.rs`).
         card(
             Icon::Clock,

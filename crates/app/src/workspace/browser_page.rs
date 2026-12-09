@@ -33,8 +33,8 @@ const FIND_EVERY: Duration = Duration::from_millis(40);
 mod dock {
     pub(crate) use arke_platform::windows::brave_dock::{
         DockApp, Styles, alive, app_windows, ask_close, close, close_to_desktop, dock, exists,
-        main_window, new_window, open_admin_powershell, place, quit, set_tasks_exe, undock,
-        unwatch, unwatch_except, wake, watch, window_exe,
+        main_window, new_window, open_admin_powershell, open_url_in, open_url_next, place, quit,
+        set_tasks_exe, undock, unwatch, unwatch_except, wake, watch, window_exe,
     };
 }
 #[cfg(not(windows))]
@@ -84,6 +84,8 @@ mod dock {
         false
     }
     pub(super) fn quit(_: isize, _: Styles, _: DockApp, _: bool) {}
+    pub(super) fn open_url_in(_: isize, _: String) {}
+    pub(super) fn open_url_next(_: String) {}
     pub(super) fn new_window(_: DockApp, _: &HashSet<isize>) -> Option<isize> {
         None
     }
@@ -370,6 +372,36 @@ impl Workspace {
         self.open_dock_tab(DockApp::Brave, window, cx);
     }
 
+    /// SH: a web link handed to SH (SH as the browser): it opens in the Brave tab, as a tab of
+    /// that Brave window; with no Brave tab, one opens on it.
+    pub(crate) fn open_url_in_brave(
+        &mut self,
+        url: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let docked = self.pages.browsers.iter().find_map(|p| match p.dock.get() {
+            Dock::Docked(w) if p.app == DockApp::Brave && dock::alive(w) => {
+                Some((p.owner.clone(), w))
+            }
+            _ => None,
+        });
+        if let Some((owner, handle)) = docked
+            && let Some(tab) = self.tab_of(&owner)
+        {
+            let pane = self.tabs[tab]
+                .panes
+                .iter()
+                .position(|p| p.view.entity_id() == owner.view)
+                .unwrap_or(0);
+            self.activate_pane(tab, pane, window, cx);
+            dock::open_url_in(handle, url);
+            return;
+        }
+        dock::open_url_next(url);
+        self.open_brave_tab(window, cx);
+    }
+
     /// Opens `app` in a new tab (the Apps menu, the buttons).
     pub(super) fn open_dock_tab(
         &mut self,
@@ -634,26 +666,34 @@ impl Workspace {
         if self.pages.browsers.is_empty() {
             return false;
         }
-        let lost: Vec<(gpui::EntityId, DockApp, bool)> = self
+        let lost: Vec<(gpui::EntityId, DockApp, bool, bool)> = self
             .pages
             .browsers
             .iter()
             .filter_map(|page| match page.dock.get() {
                 Dock::Docked(w) if !dock::alive(w) => {
-                    Some((page.owner.view, page.app, dock::exists(w)))
+                    Some((page.owner.view, page.app, dock::exists(w), true))
+                }
+                // Its window went before a new one showed (signing out and in): the new one
+                // is taken once it shows.
+                Dock::Closed if page.app.single_instance() => {
+                    Some((page.owner.view, page.app, false, false))
                 }
                 _ => None,
             })
             .collect();
-        for (view, app, exists) in lost {
+        for (view, app, exists, docked) in lost {
             let recent = AGAIN.with_borrow(|a| {
                 a.get(&view)
-                    .is_some_and(|at| at.elapsed() < Duration::from_secs(10))
+                    .is_some_and(|at| at.elapsed() < Duration::from_secs(3))
             });
-            if app.single_instance() && exists && !recent {
+            // Hidden by its program (its close button), or closed and replaced by a new window
+            // of its own (Claude signing out and in again makes a new one): docked again.
+            let again = exists || dock::main_window(app).is_some();
+            if app.single_instance() && again && !recent {
                 AGAIN.with_borrow_mut(|a| a.insert(view, std::time::Instant::now()));
                 self.reopen_dock_of(view, window, cx);
-            } else {
+            } else if docked {
                 cx.notify();
             }
         }

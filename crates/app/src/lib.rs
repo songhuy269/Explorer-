@@ -187,6 +187,15 @@ pub fn run() -> std::process::ExitCode {
     // `arke.exe --api <json>`: asks the running Arke, prints its reply and exits (`api.rs`).
     // `--api -` reads the request from stdin: Windows PowerShell 5.1 drops the quotes inside an
     // argument it passes to a program, so piping the JSON is the way that works everywhere.
+    // SH: `SH.exe --url <link>`, SH's open command as a browser (`link_handler.rs`): the link goes
+    // to the running SH (started if need be) as an API `open_url`, into a Brave tab.
+    #[cfg(windows)]
+    if args.get(1).map(String::as_str) == Some(arke_platform::windows::link_handler::URL_ARG)
+        && let Some(url) = args.get(2)
+    {
+        let json = serde_json::json!({ "v": api::VERSION, "cmd": "open_url", "url": url });
+        return run_api_cli(&json.to_string());
+    }
     if args.get(1).map(String::as_str) == Some(api::ARG) {
         let json = match args.get(2).map(String::as_str) {
             Some("-") => {
@@ -363,6 +372,14 @@ fn app_main(mut args: Args) {
         && platform::sys::replace_other_copy(&exe, Duration::from_secs(15))
     {
         log::info!("an older copy was resident; it quit and this one takes over");
+    }
+    // SH: listed among the browsers Windows can send links to (picked in Settings › Default
+    // apps), with this copy's path.
+    #[cfg(windows)]
+    if let Ok(exe) = std::env::current_exe() {
+        std::thread::spawn(move || {
+            arke_platform::windows::link_handler::register(&exe);
+        });
     }
     // Started by Inno Setup with Windows' RedirectionGuard on (#406): start again through the
     // desktop shell without it, and exit. Here, after the one-shot commands the installer waits for

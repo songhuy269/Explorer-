@@ -24,6 +24,7 @@ pub mod http;
 pub mod icons;
 pub(crate) mod inuse;
 pub mod jumplist;
+pub mod link_handler;
 pub mod long_path;
 pub mod media_info;
 pub mod menu;

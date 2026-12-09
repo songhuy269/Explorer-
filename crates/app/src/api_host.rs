@@ -72,6 +72,20 @@ fn apply_api(cx: &mut App, services: &Services, action: api::Action) {
             // No window open (only the notification area icon): one opens on it.
             open_target(cx, services, Target::Folder(path), &select, None);
         }
+        api::Action::OpenUrl { target, url } => {
+            let host = api_window(cx, target).or_else(|| {
+                open_fresh(cx, services, Instant::now())
+                    .then(|| last_window(cx))
+                    .flatten()
+            });
+            if let Some(host) = host {
+                let _ = host.update(cx, |workspace, window, cx| {
+                    bring_to_front(window, None);
+                    workspace.open_url_in_brave(url, window, cx);
+                });
+                cx.activate(true);
+            }
+        }
         api::Action::Run { target, id } => {
             let Some(command) = commands::find(id) else {
                 return;
