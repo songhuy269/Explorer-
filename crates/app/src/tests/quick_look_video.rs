@@ -148,6 +148,48 @@ fn player_keys_send_commands(cx: &mut TestAppContext) {
     wait_for_command(cx, &view, &shell, (1, &Command::Close, 1));
 }
 
+/// An audio file plays in Quick Look as a video does: the same host and bar (play, time, sound),
+/// no picture and so no fullscreen, and the bar stays up. K and the arrows work as for a video.
+#[gpui::test]
+fn an_audio_file_plays_with_a_bar_and_no_picture(cx: &mut TestAppContext) {
+    let (view, shell, cx) = look_at_videos(cx, &["song.mp3", "trip.mp4"]);
+    playing(cx, &view, &shell, 1);
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("ql-video").is_some(), "the player is drawn");
+    assert!(cx.debug_bounds("ql-video-controls").is_some());
+    assert!(cx.debug_bounds("ql-video-play").is_some());
+    assert!(cx.debug_bounds("ql-video-mute").is_some(), "it has sound");
+    assert!(
+        cx.debug_bounds("ql-video-fullscreen").is_none(),
+        "no picture to enlarge"
+    );
+    assert!(cx.debug_bounds("ql-video-note").is_none());
+    assert_eq!(commands_of(&shell, 1).first(), Some(&Command::Play));
+
+    // F has no fullscreen to switch; K and the arrows are the player's.
+    cx.simulate_keystrokes("f");
+    assert!(!fullscreen(cx));
+    cx.simulate_keystrokes("k");
+    wait_for_command(cx, &view, &shell, (1, &Command::Pause, 1));
+    assert_eq!(shown(&view, cx), Some(VideoShown::Paused));
+    cx.simulate_keystrokes("right");
+    wait_for_command(cx, &view, &shell, (1, &Command::Seek { seconds: 5. }, 1));
+    assert!(
+        view.update(cx, |v, cx| v
+            .preview
+            .read(cx)
+            .video_controls_shown_for_test()),
+        "the bar stays"
+    );
+
+    // On to the video: it plays and has its fullscreen button.
+    cx.simulate_keystrokes("down");
+    wait_for_command(cx, &view, &shell, (1, &Command::Close, 1));
+    playing(cx, &view, &shell, 2);
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("ql-video-fullscreen").is_some());
+}
+
 /// A video the host can't play falls back to its poster frame with a note and Open; K is no
 /// player's then. One with no player at all shows the poster frame as before, with no note.
 #[gpui::test]
@@ -202,6 +244,49 @@ fn switching_items_closes_the_video(cx: &mut TestAppContext) {
     wait_for_command(cx, &view, &shell, (2, &Command::Close, 1));
     assert_eq!(shown(&view, cx), None, "a text file plays nothing");
     assert!(commands_of(&shell, 3).is_empty(), "no third session");
+}
+
+/// A `.ts` file is TypeScript or a recording (MPEG transport stream, D703): Quick Look shows the
+/// source as text and plays the recording, told apart by their first bytes.
+#[gpui::test]
+fn a_ts_recording_plays_and_typescript_reads(cx: &mut TestAppContext) {
+    let fs = FakeFs::new();
+    let mut stream = vec![0xff; 4 * 188];
+    for packet in 0..4 {
+        stream[packet * 188] = 0x47;
+    }
+    let source = "export const answer = 42;\n".repeat(40).into_bytes();
+    fs.insert_dir(
+        r"C:\clips",
+        vec![
+            file("app.ts", source.len() as u64),
+            file("tv.ts", stream.len() as u64),
+        ],
+    );
+    fs.set_content(r"C:\clips\app.ts", source);
+    fs.set_content(r"C:\clips\tv.ts", stream);
+    let shell = Arc::new(FakeShell::default());
+    let (view, cx) = setup(cx, fs, Arc::clone(&shell), r"C:\clips");
+    wait_until(cx, &view, "load", loaded(r"C:\clips"));
+    cx.simulate_resize(gpui::size(px(1200.), px(800.)));
+
+    cx.simulate_keystrokes("down space");
+    wait_until_app(cx, &view, "the source shows as text", |v, cx| {
+        v.preview.read(cx).shown().is_some_and(|p| {
+            p.entry.name.as_ref() == "app.ts" && matches!(p.body, PreviewBody::Text { .. })
+        })
+    });
+    assert_eq!(shown(&view, cx), None, "TypeScript plays nothing");
+
+    cx.simulate_keystrokes("down");
+    playing(cx, &view, &shell, 1);
+    assert!(
+        shell
+            .video_thumbs
+            .lock()
+            .contains(&PathBuf::from(r"C:\clips\tv.ts")),
+        "its frame is the poster"
+    );
 }
 
 fn fullscreen(cx: &mut VisualTestContext) -> bool {

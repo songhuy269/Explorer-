@@ -15,7 +15,7 @@ use gpui::{Context, ScrollStrategy};
 
 use super::{
     AppEvent, DeltaMerge, ErrorAction, Explorer, ExplorerEvent, FailedNav, PendingNav, StartClock,
-    cloud, short_path,
+    cloud, short_path, spawn_thread,
 };
 use crate::shell::Place;
 
@@ -65,6 +65,15 @@ impl Explorer {
                 cx.notify();
             }
             AppEvent::OpenFolder(path) => self.navigate(path, NavKind::New, cx),
+            AppEvent::ShortcutTarget { target, token } => {
+                // Not when another folder was opened while a slow server answered.
+                if self.retry_token == token {
+                    if !self.shortcut_targets.contains(&target) {
+                        self.shortcut_targets.push(target.clone());
+                    }
+                    self.navigate(target, NavKind::New, cx);
+                }
+            }
             AppEvent::RevealPath(path) => match (path.parent(), path.file_name()) {
                 (Some(parent), Some(name)) => self.navigate_selecting(
                     parent.to_path_buf(),
@@ -131,6 +140,9 @@ impl Explorer {
             AppEvent::FolderSize { dir, name, bytes } => {
                 self.handle_folder_size(&dir, name, bytes, cx);
             }
+            AppEvent::StatusFolderTotal { request, bytes } => {
+                self.handle_status_total(request, bytes, cx);
+            }
             AppEvent::CompressDone {
                 job,
                 result,
@@ -152,6 +164,8 @@ impl Explorer {
             | AppEvent::PreviewText { .. }
             | AppEvent::PreviewCreated { .. }
             | AppEvent::PreviewMedia { .. }
+            | AppEvent::PreviewImages { .. }
+            | AppEvent::PreviewFolderTotal { .. }
             | AppEvent::ZoomImage { .. }) => self.preview_result(event, cx),
             AppEvent::PathFolders {
                 request,
@@ -164,6 +178,8 @@ impl Explorer {
             }
             AppEvent::ShellMenu(event) => self.handle_shell_menu_event(event, cx),
             AppEvent::Tree { node, rel, event } => self.handle_tree_io(node, &rel, event, cx),
+            AppEvent::PhotoHeaders { job, batch } => self.photo_headers_arrived(job, batch, cx),
+            AppEvent::Dimensions { token, found } => self.dimensions_arrived(token, found, cx),
         }
     }
 
@@ -240,8 +256,12 @@ impl Explorer {
             IoEvent::IsFile { generation, path } if generation == current => {
                 self.arrived_at_file(path, cx);
             }
+            IoEvent::FolderShortcut { generation, path } if generation == current => {
+                self.arrived_at_folder_shortcut(path, cx);
+            }
             IoEvent::NeedsRescan { generation } if generation == current => {
                 self.folder_contents_changed(cx);
+                self.announce_rescan(cx);
                 self.reload(cx);
             }
             // Stale results are dropped.
@@ -267,6 +287,7 @@ impl Explorer {
             merge.backlog.push(delta);
             return;
         }
+        self.announce_folders(&delta, cx);
         // With folders expanded, rows above the screen may come and go: keep the view.
         let anchor = self.scroll_anchor(None);
         let Some(model) = self.model.as_mut().filter(|m| m.generation == generation) else {
@@ -278,6 +299,7 @@ impl Explorer {
         }
         let removed = delta.removed.clone();
         if model.apply_delta(delta) == DeltaOutcome::NeedsRescan {
+            self.announce_rescan(cx);
             self.reload(cx);
             return;
         }
@@ -286,6 +308,37 @@ impl Explorer {
         self.after_content_change(cx);
         self.reselect_returned(back);
         self.restore_scroll_anchor(anchor);
+    }
+
+    /// Tells the window which entries `delta` took out of the folder shown and which folders it
+    /// brought, so the sidebar's tree follows (#914). Only names are collected: the window looks
+    /// at them only if its tree lists this folder.
+    fn announce_folders(&self, delta: &arke_core::Delta, cx: &mut Context<Self>) {
+        let Some(dir) = self.current_path() else {
+            return;
+        };
+        let new: Vec<Arc<str>> = delta
+            .upserts
+            .iter()
+            .filter(|e| e.is_dir_like() && !e.is_hidden())
+            .map(|e| Arc::clone(&e.name))
+            .collect();
+        if delta.removed.is_empty() && new.is_empty() {
+            return;
+        }
+        cx.emit(ExplorerEvent::FoldersChanged {
+            dir: dir.to_path_buf(),
+            gone: delta.removed.clone(),
+            new,
+        });
+    }
+
+    /// The watcher lost changes and the folder shown is listed again: so is its node in the
+    /// sidebar's tree (#914).
+    fn announce_rescan(&self, cx: &mut Context<Self>) {
+        if let Some(dir) = self.current_path() {
+            cx.emit(ExplorerEvent::FolderRescanned(dir.to_path_buf()));
+        }
     }
 
     /// The selected item named in `delta`'s upserts after it was deleted a moment ago (Word saves
@@ -478,8 +531,38 @@ impl Explorer {
         cx.notify();
     }
 
+    /// The folder navigated to is a Windows folder shortcut (`desktop.ini` + `target.lnk`):
+    /// resolve `target.lnk` in the background and open its target, or hand non-filesystem targets
+    /// (e.g. `ftp://`, `http://`) to the shell.
+    fn arrived_at_folder_shortcut(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        self.refresh_failed();
+        let pending = self.pending.take();
+        let restore = pending.as_ref().is_some_and(|p| p.kind != NavKind::Refresh);
+        if let Some(pending) = pending {
+            self.folder_view_on_fail(pending.folder_view, cx);
+        }
+        self.show_loading = false;
+        self.loading_task = None;
+        if restore && let Some(back) = self.current_path().map(Path::to_path_buf) {
+            self.navigate(back, NavKind::Refresh, cx);
+        }
+        let lnk = path.join("target.lnk");
+        let shell = Arc::clone(&self.services.shell);
+        let tx = self.events_tx.clone();
+        let token = self.retry_token;
+        spawn_thread("folder-shortcut", move || {
+            if let Some((target, _)) = shell.shortcut_target(&lnk) {
+                let _ = tx.send(AppEvent::ShortcutTarget { target, token });
+            } else if let Err(error) = shell.open(&lnk, None) {
+                let _ = tx.send(AppEvent::OpenFailed { path: lnk, error });
+            }
+        });
+        cx.notify();
+    }
+
     pub(super) fn after_content_change(&mut self, cx: &mut Context<Self>) {
         self.tree_prune();
+        self.tree_apply_restore(cx);
         self.ensure_sorted(cx);
         self.ensure_filtered(cx);
         self.try_reselect_after_delete();
@@ -522,6 +605,7 @@ impl Explorer {
             // The folder we came from goes to the middle, as in Explorer.
             self.scroll_to_cursor = (!keep.is_empty()).then_some(ScrollStrategy::Center);
             self.selection = Selection::default();
+            self.arrival_focus = keep.first().cloned();
             if !keep.is_empty() {
                 let first = Arc::clone(&keep[0]);
                 self.selection.select_names(keep);
@@ -584,16 +668,21 @@ fn child_toward(dir: &Path, inner: &Path) -> Option<Arc<str>> {
             .file_name()
             .map(|n| Arc::from(n.to_string_lossy().as_ref()));
     }
-    if !arke_core::takeover::within(inner, dir) || arke_core::takeover::same_path(inner, dir) {
+    if !arke_core::path::is_within(inner, dir) || arke_core::path::same(inner, dir) {
         return None;
     }
-    let dir = dir.to_string_lossy();
-    let inner = inner.to_string_lossy();
-    let rest = inner
-        .get(dir.trim_end_matches('\\').len()..)?
-        .trim_start_matches('\\');
-    rest.split('\\')
-        .next()
-        .filter(|name| !name.is_empty())
-        .map(Arc::from)
+    // By names rather than text: `inner` may be spelled unlike `dir` (`/`, `\\?\`), and the
+    // prefix (drive, share) is no name.
+    let depth = dir
+        .components()
+        .filter(|c| matches!(c, std::path::Component::Normal(_)))
+        .count();
+    inner
+        .components()
+        .filter_map(|c| match c {
+            std::path::Component::Normal(name) => Some(name),
+            _ => None,
+        })
+        .nth(depth)
+        .map(|name| Arc::from(name.to_string_lossy().as_ref()))
 }

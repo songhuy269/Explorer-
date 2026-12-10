@@ -222,9 +222,7 @@ fn is_lnk(path: &Path) -> bool {
 /// spelled (case, `/`, `\\?\`). An empty target (a shortcut to something that isn't a file) never
 /// is.
 pub fn starts_exe(target: &Path, exe: &Path) -> bool {
-    use arke_core::path::{compare_key, unverbatim};
-    !target.as_os_str().is_empty()
-        && compare_key(&unverbatim(target)) == compare_key(&unverbatim(exe))
+    !target.as_os_str().is_empty() && arke_core::path::same(target, exe)
 }
 
 /// What [`update_shortcuts`] did.
@@ -361,15 +359,11 @@ fn target_of(link: &IShellLinkW) -> Option<PathBuf> {
 /// (`SHCNE_ASSOCCHANGED`), what Chromium sends after it rewrites shortcuts. That happens once per
 /// ID at most. Background thread.
 pub fn announce(updated: &[PathBuf]) {
-    use windows::Win32::UI::Shell::{
-        SHCNE_ASSOCCHANGED, SHCNE_UPDATEITEM, SHCNF_IDLIST, SHChangeNotify,
-    };
+    use windows::Win32::UI::Shell::{SHCNE_ASSOCCHANGED, SHCNF_IDLIST, SHChangeNotify};
     if updated.is_empty() {
         return;
     }
-    for path in updated {
-        crate::windows::fast_recycle::send(SHCNE_UPDATEITEM, path);
-    }
+    crate::windows::shell_notify::tell_updated(updated);
     // SAFETY: an event without items, as the documentation asks for SHCNE_ASSOCCHANGED.
     unsafe { SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, None, None) };
 }

@@ -50,6 +50,25 @@ pub fn allow_foreground(pid: u32) {
     let _ = unsafe { AllowSetForegroundWindow(pid) };
 }
 
+/// Keeps this process's standard input and output to itself: programs started from here don't
+/// inherit them, so nothing they print lands among a helper's answers to Arke, and they don't hold
+/// its pipes open once it ends.
+pub fn keep_stdio_private() {
+    use windows::Win32::Foundation::{HANDLE_FLAG_INHERIT, HANDLE_FLAGS, SetHandleInformation};
+    use windows::Win32::System::Console::{GetStdHandle, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE};
+    for which in [STD_INPUT_HANDLE, STD_OUTPUT_HANDLE] {
+        // SAFETY: plain Win32 call; the handle stays the process's.
+        let Ok(handle) = (unsafe { GetStdHandle(which) }) else {
+            continue;
+        };
+        // SAFETY: `handle` is this process's own; only its inherit flag changes.
+        let set = unsafe { SetHandleInformation(handle, HANDLE_FLAG_INHERIT.0, HANDLE_FLAGS(0)) };
+        if let Err(err) = set {
+            log::debug!("standard handle still inherited: {err}");
+        }
+    }
+}
+
 /// Moves this process's pages out of its working set; they stay in memory as standby pages until
 /// Windows needs the memory. False when that failed.
 pub fn trim_working_set() -> bool {
@@ -281,7 +300,7 @@ pub fn process_alive(pid: u32) -> bool {
 static CRASH_HANDLER: OnceLock<fn(u32, usize, &str)> = OnceLock::new();
 
 /// Calls `handler` when a crash is about to end the process (a last-chance exception filter): with
-/// the exception code, its address and the path of the module it is in. Windows then goes on with
+/// the exception code, its address and the module it is in (path+offset). Windows then goes on with
 /// error reporting and termination.
 pub fn on_crash(handler: fn(u32, usize, &str)) {
     use windows::Win32::System::Diagnostics::Debug::{
@@ -316,7 +335,7 @@ pub fn on_crash(handler: fn(u32, usize, &str)) {
     }
 }
 
-/// Path of the module (DLL or exe) containing `address`.
+/// Path of the module (DLL or exe) containing `address`, and the offset of `address` in it.
 fn module_at(address: usize) -> String {
     use windows::Win32::Foundation::HMODULE;
     use windows::Win32::System::LibraryLoader::{
@@ -339,7 +358,12 @@ fn module_at(address: usize) -> String {
     let mut buf = [0u16; 520];
     // SAFETY: `buf` is a correctly sized output buffer.
     let len = unsafe { GetModuleFileNameW(Some(module), &mut buf) } as usize;
-    String::from_utf16_lossy(&buf[..len.min(buf.len())])
+    // The offset into the module: with its PDB, it names the function, whatever the load address.
+    format!(
+        "{}+0x{:X}",
+        String::from_utf16_lossy(&buf[..len.min(buf.len())]),
+        address.wrapping_sub(module.0 as usize)
+    )
 }
 
 /// Whether the process `pid` still runs.

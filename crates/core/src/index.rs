@@ -40,6 +40,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::entry::{Entry, EntryKind};
 use crate::journal::{Cursor, ListSink};
+// `build` compares folders with it too.
+use crate::path::key as path_key;
 use storage::{Column, Names, name_entry, push_name};
 use tree::Children;
 
@@ -171,6 +173,15 @@ const SKIP_DIRS: [&str; 14] = [
 /// and each is a whole copy of the share.
 pub fn is_skipped_dir(name_lower: &str) -> bool {
     SKIP_DIRS.contains(&name_lower) || is_snapshot_name(name_lower)
+}
+
+/// Whether `path` is inside a share's previous version: one of its folders is the
+/// `@GMT-yyyy.mm.dd-hh.mm.ss` token Windows' Previous Versions opens (#1125).
+pub fn in_previous_version(path: &std::path::Path) -> bool {
+    path.components().any(|part| {
+        let name = part.as_os_str().to_string_lossy().to_ascii_lowercase();
+        name.starts_with("@gmt") && is_snapshot_name(&name)
+    })
 }
 
 /// `[@]gmt[±hh[:mm]]-yyyy.mm.dd-hh.mm.ss` (lowercase).
@@ -400,18 +411,15 @@ pub struct BuildRules {
     pub max_items: Option<usize>,
 }
 
-/// Path comparison key: lowercase, no trailing `\`.
-pub(crate) fn path_key(path: &Path) -> String {
-    let mut s = path.to_string_lossy().to_lowercase();
-    while s.len() > 3 && (s.ends_with('\\') || s.ends_with('/')) {
-        s.pop();
-    }
-    s
-}
-
 impl BuildRules {
     /// Fingerprint of the exclusion list, stored in the saved index so changing the list
     /// invalidates it. 0 when nothing is excluded (also what older saves have).
+    ///
+    /// Hashes the folders' [`crate::path::key`]s, so a change to the key that changes them
+    /// rebuilds the index once. Keys of the usual `C:\Folder` exclusions came out the same under
+    /// the old index key (lowercase, trailing separators trimmed); only an exclusion saved with
+    /// `/`, a `\\?\` prefix, as a remote URL or as a bare drive (`E:`, made `E:\` by the settings
+    /// migration) hashes differently now.
     pub fn fingerprint(&self) -> u32 {
         if self.excluded.is_empty() {
             return 0;
@@ -451,9 +459,7 @@ impl BuildRules {
             .iter()
             .find(|e| {
                 let e = path_key(e);
-                key.len() > e.len()
-                    && key.starts_with(&e)
-                    && (e.ends_with('\\') || key.as_bytes()[e.len()] == b'\\')
+                key != e && crate::path::key_within(&key, &e)
             })
             .map(PathBuf::as_path)
     }
@@ -571,6 +577,33 @@ impl Index {
     /// Root paths this index covers, in build order.
     pub fn roots(&self) -> &[PathBuf] {
         &self.roots
+    }
+
+    /// Items under each root (the root itself included), in the order of [`Self::roots`]; 0 for
+    /// a root the build couldn't list. One pass over the nodes, so not for the UI thread.
+    pub fn count_per_root(&self) -> Vec<usize> {
+        // A parent always comes before its children, so each node's top folder is its parent's.
+        let mut top: Vec<u32> = Vec::with_capacity(self.nodes.len());
+        let mut tops: std::collections::HashMap<u32, usize> = std::collections::HashMap::new();
+        for (id, node) in self.nodes.iter().enumerate() {
+            let id = u32::try_from(id).unwrap_or(u32::MAX);
+            let parent = node.parent();
+            let root = if parent == NO_PARENT {
+                id
+            } else {
+                top.get(parent as usize).copied().unwrap_or(id)
+            };
+            top.push(root);
+            *tops.entry(root).or_default() += 1;
+        }
+        let mut counts = vec![0; self.roots.len()];
+        for (id, count) in tops {
+            let path = self.path_of(id);
+            if let Some(i) = self.roots.iter().position(|r| crate::path::same(r, &path)) {
+                counts[i] += count;
+            }
+        }
+        counts
     }
 
     /// When building this index started.
@@ -805,9 +838,16 @@ pub fn roots_label(roots: &[PathBuf]) -> String {
 /// duplicates), not cloud placeholder folders (listing recalls from the cloud), not
 /// hidden+system folders or the recycle bin.
 pub fn descends_into(entry: &Entry) -> bool {
+    lists_into(entry) && !entry.is_cloud_placeholder()
+}
+
+/// Whether a whole-volume listing (the index service reads the NTFS MFT) keeps what is inside
+/// this folder: the same folders as [`descends_into`] plus cloud placeholder folders (OneDrive,
+/// Dropbox). The listing only reads file system metadata, so nothing is fetched from the cloud,
+/// and the placeholders inside are found by name like any other item (#827).
+pub fn lists_into(entry: &Entry) -> bool {
     entry.kind == EntryKind::Dir
         && !is_skipped_dir(&entry.sort_key)
-        && !entry.is_cloud_placeholder()
         && (!entry.is_hidden() || !entry.is_system())
 }
 

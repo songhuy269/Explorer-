@@ -47,11 +47,7 @@ fn open_sort_submenu(view: &Entity<Explorer>, cx: &mut VisualTestContext) {
         .position(|l| *l == sort_by)
         .unwrap_or_else(|| panic!("no Sort by in {labels:?}"));
     assert_eq!(labels[ix - 1], format!("{} ›", t!("menu.view")));
-    view.update(cx, |v, _| {
-        if let Some(menu) = v.context_menu.open.as_mut() {
-            menu.highlight_for_test(ix);
-        }
-    });
+    super::popup_menus::highlight_row(cx, &t!("settings.sort_by"));
     cx.simulate_keystrokes("right");
 }
 
@@ -159,12 +155,16 @@ fn the_sort_flyout_works_in_icons_view(cx: &mut TestAppContext) {
             cx,
         );
     });
-    let size = view
-        .update(cx, |v, _| v.header_for_test())
-        .into_iter()
-        .find(|(col, _)| *col == crate::prefs::Col::Size)
-        .and_then(|(_, key)| key);
-    assert_eq!(size, Some((0, false)), "the Size header shows the sort");
+    let size = crate::prefs::Col::Size;
+    assert!(
+        super::tests_columns::header_read(cx).contains(&size.label().into_owned()),
+        "the Size header is shown"
+    );
+    assert_eq!(
+        view.update(cx, |v, _| v.sort.key_of(arke_core::SortColumn::Size)),
+        Some((0, false)),
+        "the Size header shows the sort"
+    );
 }
 
 /// The empty-area menu has "Sort by" after "View", with the same choices and checks; picking one
@@ -191,6 +191,7 @@ fn the_background_menu_sorts_the_list(cx: &mut TestAppContext) {
                 t!("col.created").into_owned(),
                 t!("col.extension").into_owned(),
                 t!("col.attributes").into_owned(),
+                t!("col.dimensions").into_owned(),
                 "—".to_owned(),
                 t!("settings.ascending").into_owned(),
                 t!("settings.descending").into_owned(),

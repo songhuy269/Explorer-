@@ -31,6 +31,8 @@ pub(crate) struct MovedTab {
     active_pane: usize,
     ratio: f32,
     pinned: bool,
+    /// The name a pinned tab was given.
+    name: Option<String>,
     synced: bool,
     home: bool,
 }
@@ -354,6 +356,7 @@ impl Workspace {
             active_pane: tab.active_pane.min(panes.len() - 1),
             ratio: tab.ratio,
             pinned: tab.pinned,
+            name: tab.name.clone().filter(|_| tab.pinned),
             synced: tab.synced && panes.len() > 1,
             home: self.tab_has_home(ix),
             panes,
@@ -381,6 +384,7 @@ impl Workspace {
         let id = self.tabs[ix].id;
         if moved.pinned {
             self.tabs[ix].pinned = true;
+            self.tabs[ix].name.clone_from(&moved.name);
             self.keep_pins_first();
         }
         if let Some(ix) = self.tabs.iter().position(|t| t.id == id) {
@@ -397,6 +401,7 @@ impl Workspace {
     ) {
         if let Some(tab) = self.tabs.first_mut() {
             tab.pinned = moved.pinned;
+            tab.name.clone_from(&moved.name);
         }
         self.apply_moved(0, moved, window, cx);
     }
@@ -460,15 +465,6 @@ impl Workspace {
         }
         self.focus_active(window, cx);
         cx.notify();
-    }
-}
-
-#[cfg(test)]
-impl Workspace {
-    /// Where tab `ix` was drawn in the last frame.
-    pub(crate) fn tab_slot_for_test(&self, ix: usize) -> Option<Bounds<Pixels>> {
-        let id = self.tabs.get(ix)?.id;
-        self.tab_layout.borrow().slots.get(&id).copied()
     }
 }
 

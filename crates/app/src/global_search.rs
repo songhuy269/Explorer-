@@ -255,6 +255,8 @@ impl GlobalSearch {
         let settings = &SettingsStore::global(cx).read(cx).settings;
         let want = settings.global_search;
         let skip = settings.search_skip_build_dirs;
+        // The history's use is read from other threads too (the integration API's `search`).
+        crate::search_history::publish_used(settings.search_history);
         let scope = (
             settings.search_skipped_drives.clone(),
             settings.search_excluded.clone(),
@@ -275,12 +277,18 @@ impl GlobalSearch {
         } else {
             Vec::new()
         };
-        // Build-folder skipping or excluded drives/folders changed: start over, the index scope is
-        // different.
-        if skip != self.skip_build_dirs
-            || scope.0 != self.skipped_drives
-            || scope.1 != self.excluded
+        let same_drives = skip == self.skip_build_dirs && scope.0 == self.skipped_drives;
+        if same_drives
+            && scope.1 != self.excluded
+            && let Some(service) = &self.service
         {
+            // Only the folders left out: the index keeps answering while it is built without
+            // them, and Settings keeps its list of the busiest folders.
+            self.excluded = scope.1;
+            service.set_excluded(self.excluded.clone());
+        } else if !same_drives || scope.1 != self.excluded {
+            // Build-folder skipping or excluded drives changed: start over, the index scope is
+            // different.
             self.skip_build_dirs = skip;
             (self.skipped_drives, self.excluded) = scope;
             self.net.clear();
@@ -498,12 +506,11 @@ impl GlobalSearch {
         let Some(global) = Self::global(cx) else {
             return;
         };
-        let lower = path.to_string_lossy().to_lowercase();
         let sleeping: Vec<PathBuf> = global
             .read(cx)
             .net
             .iter()
-            .filter(|n| !n.awake && lower.starts_with(&n.root.to_string_lossy().to_lowercase()))
+            .filter(|n| !n.awake && arke_core::path::is_within(path, &n.root))
             .map(|n| n.root.clone())
             .collect();
         if sleeping.is_empty() {
@@ -602,7 +609,6 @@ impl GlobalSearch {
         let net: Vec<Arc<IndexService>> =
             self.net.iter().filter_map(|n| n.service.clone()).collect();
         let history = crate::search_history::SearchHistory::snapshot_for_search(cx);
-        let signals = rank_signals(history.clone());
         // Set when the returned task is dropped: the caller replaced it with a newer query, so
         // this one stops scanning instead of finishing for nobody.
         let cancel = Arc::new(AtomicBool::new(false));
@@ -610,45 +616,19 @@ impl GlobalSearch {
         let (tx, rx) = flume::bounded(1);
         let flag = Arc::clone(&cancel);
         crate::explorer::spawn_thread("global-search", move || {
-            let cancel = flag.as_ref();
-            let clock = crate::platform::sys::clock();
-            // Top hits from each index, merged and ordered by match quality, then by what the
-            // user opens and where it is (`arke_core::rank`).
-            let pass = |names: NameMatch| -> Option<Vec<IndexHit>> {
-                let mut hits = service.search_until(&query, clock, names, limit, false, cancel)?;
-                for service in &net {
-                    hits.extend(service.search_until(&query, clock, names, limit, false, cancel)?);
-                }
-                if cancel.load(Ordering::Relaxed) {
-                    return None;
-                }
-                // Visited items the local index matched but didn't rank high enough to return.
-                // Not for network locations: reading an item there can hang on a sleeping NAS.
-                let extra = history.as_ref().map_or_else(Vec::new, |history| {
-                    service.frecent_hits(&query, clock, names, false, history, FRECENT_MAX)
-                });
-                let parsed = iq::Query {
-                    names,
-                    ..iq::Query::parse(&query, clock)
-                };
-                Some(arke_core::rank::merge(
-                    hits, extra, &parsed, &signals, limit,
-                ))
-            };
-            let Some(exact) = pass(NameMatch::Exact) else {
-                return;
-            };
-            let wanted = (similar || exact.is_empty())
-                && iq::has_similar(&iq::Query::parse(&query, clock).text);
-            let similar = if wanted {
-                let Some(similar) = pass(NameMatch::Similar) else {
-                    return;
-                };
-                Some(similar)
-            } else {
-                None
-            };
-            let _ = tx.send(Found { exact, similar });
+            if let Some(found) = query_indexes(
+                &Indexes {
+                    local: &service,
+                    net: &net,
+                    history,
+                },
+                &query,
+                limit,
+                similar,
+                flag.as_ref(),
+            ) {
+                let _ = tx.send(found);
+            }
         });
         Some(cx.background_executor().spawn(async move {
             let _cancel_on_drop = CancelOnDrop(cancel);
@@ -727,14 +707,41 @@ impl GlobalSearch {
     }
 }
 
-/// The installed service's version if it isn't this Arke's (`installed`: what its program says;
-/// `None` when that can't be read, e.g. the file is gone, which an update repairs too).
+/// The oldest service program that still does everything this Arke needs from it. The service
+/// is a copy of `arke.exe` made at install, replaced only by an update that asks for
+/// administrator approval, and the pipe protocol keeps working across versions (a new request an
+/// old service doesn't know just makes Arke fall back, see `arke_indexd::proto`). So an Arke
+/// update must not ask for that approval each time: raise this only in a release that changes
+/// what the service does for the index (journal reading, MFT listing), never for other changes.
+/// 0.12.0: cloud placeholder folders are listed from the MFT.
+const MIN_SERVICE_VERSION: (u64, u64, u64) = (0, 12, 0);
+
+/// `major.minor.patch` of a version text (`0.12.0`, `0.12.0-rc.1`, `0.12.0-nightly.20261201`); the
+/// suffix is ignored: a pre-release of a version has what that version's changes brought.
+fn version_core(text: &str) -> Option<(u64, u64, u64)> {
+    let mut parts = text.trim().split('-').next()?.split('.');
+    let mut next = || parts.next()?.parse::<u64>().ok();
+    Some((next()?, next()?, next()?))
+}
+
+/// Whether an installed service program of this version serves this Arke: the same version, or
+/// one from [`MIN_SERVICE_VERSION`] on.
+fn service_adequate(installed: &str, this_arke: &str, minimum: (u64, u64, u64)) -> bool {
+    if installed == this_arke {
+        return true;
+    }
+    version_core(installed).is_some_and(|v| v >= minimum)
+}
+
+/// The installed service's version if it is too old for this Arke (`installed`: what its program
+/// says; `None` when that can't be read, e.g. the file is gone, which an update repairs too).
 fn service_outdated(installed: Option<String>) -> Option<String> {
     match installed {
-        Some(v) if v == crate::build_info::VERSION => None,
+        Some(v) if service_adequate(&v, crate::build_info::VERSION, MIN_SERVICE_VERSION) => None,
         Some(v) => {
             log::info!(
-                "search service is version {v}, Arke is {}: Settings › Search offers to update it",
+                "search service is version {v}, too old for Arke {}: Settings › Search offers to \
+                 update it",
                 crate::build_info::VERSION
             );
             Some(v)
@@ -755,6 +762,117 @@ pub(crate) struct Found {
     pub(crate) exact: Vec<IndexHit>,
     /// `None` when similar names weren't looked for.
     pub(crate) similar: Option<Vec<IndexHit>>,
+}
+
+/// What a query looks through: the local drives' index, the network locations', and what the
+/// user visits (for ranking).
+struct Indexes<'a> {
+    local: &'a IndexService,
+    net: &'a [Arc<IndexService>],
+    history: Option<Arc<arke_core::frecency::FrecencySnapshot>>,
+}
+
+/// Runs one "this PC" query: the one both the search box ([`GlobalSearch::search`]) and the
+/// integration API ([`search_published`]) use, so they find the same items in the same order.
+/// `None` when `cancel` was set. Blocks: call it from a background thread.
+fn query_indexes(
+    indexes: &Indexes<'_>,
+    query: &str,
+    limit: usize,
+    similar: bool,
+    cancel: &AtomicBool,
+) -> Option<Found> {
+    let Indexes {
+        local: service,
+        net,
+        history,
+    } = indexes;
+    let signals = rank_signals(history.clone());
+    let clock = crate::platform::sys::clock();
+    // Top hits from each index, merged and ordered by match quality, then by what the user opens
+    // and where it is (`arke_core::rank`).
+    let pass = |names: NameMatch| -> Option<Vec<IndexHit>> {
+        let mut hits = service.search_until(query, clock, names, limit, false, cancel)?;
+        for service in *net {
+            hits.extend(service.search_until(query, clock, names, limit, false, cancel)?);
+        }
+        if cancel.load(Ordering::Relaxed) {
+            return None;
+        }
+        // Visited items the local index matched but didn't rank high enough to return. Not for
+        // network locations: reading an item there can hang on a sleeping NAS.
+        let extra = history.as_ref().map_or_else(Vec::new, |history| {
+            service.frecent_hits(query, clock, names, false, history, FRECENT_MAX)
+        });
+        let parsed = iq::Query {
+            names,
+            ..iq::Query::parse(query, clock)
+        };
+        Some(arke_core::rank::merge(
+            hits, extra, &parsed, &signals, limit,
+        ))
+    };
+    let exact = pass(NameMatch::Exact)?;
+    let wanted =
+        (similar || exact.is_empty()) && iq::has_similar(&iq::Query::parse(query, clock).text);
+    let similar = if wanted {
+        Some(pass(NameMatch::Similar)?)
+    } else {
+        None
+    };
+    Some(Found { exact, similar })
+}
+
+/// Why [`search_published`] has nothing to search.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum NotSearchable {
+    /// "This PC" search is off (or just switched on and not started).
+    Off,
+    /// The first index is still being built.
+    Building,
+    /// Stopped by the caller.
+    Cancelled,
+}
+
+impl NotSearchable {
+    /// English text for the integration API's error message.
+    pub(crate) const fn message(self) -> &'static str {
+        match self {
+            Self::Off => "the computer index is off",
+            Self::Building => "the computer index is still being built",
+            Self::Cancelled => "the search was stopped",
+        }
+    }
+}
+
+/// The names of the whole computer matching `query`, from the indexes the app published
+/// ([`indexed_tree`] reads them too): what the integration API (`api.rs`) answers `search` from,
+/// on a thread that isn't the UI thread's and has no GPUI context. The best `limit` exact matches
+/// in the order the This PC search lists them (similar names are left out). Blocks.
+pub(crate) fn search_published(
+    query: &str,
+    limit: usize,
+    cancel: &AtomicBool,
+) -> Result<Vec<IndexHit>, NotSearchable> {
+    let local = LOCAL_SERVICE.read().upgrade().ok_or(NotSearchable::Off)?;
+    if local.status().count.is_none() {
+        return Err(NotSearchable::Building);
+    }
+    // The index has names only: `content:` is left out, as in the search box.
+    let query = iq::without_content(query);
+    let query = query.trim();
+    if query.is_empty() {
+        return Ok(Vec::new());
+    }
+    let net = NET_SERVICES.read().clone();
+    let indexes = Indexes {
+        local: &local,
+        net: &net,
+        history: crate::search_history::published_for_search(),
+    };
+    query_indexes(&indexes, query, limit, false, cancel)
+        .map(|found| found.exact)
+        .ok_or(NotSearchable::Cancelled)
 }
 
 /// Sets the flag when dropped (a search task dropped before its result arrived).
@@ -801,7 +919,7 @@ pub(crate) fn local_index_options(
 pub(crate) fn without_skipped(roots: Vec<PathBuf>, skipped: &[PathBuf]) -> Vec<PathBuf> {
     roots
         .into_iter()
-        .filter(|r| !skipped.iter().any(|s| same_path(s, r)))
+        .filter(|r| !skipped.iter().any(|s| arke_core::path::same(s, r)))
         .collect()
 }
 
@@ -826,14 +944,16 @@ fn reachable(root: &std::path::Path) -> bool {
     else {
         return true;
     };
-    !matches!(probe.reach(&server), Reach::Down | Reach::NoSuchHost)
+    // A server the probe misjudged (#1161) is searched as Windows reaches it.
+    !arke_core::net::probe_trusted(&server)
+        || !matches!(probe.reach(&server), Reach::Down | Reach::NoSuchHost)
 }
 
 /// Cache file name of a network location's index. A mapped drive's name also covers the share it
 /// points to (`target`), so remapping the letter to another share starts a new index instead of
 /// using the old share's; a `\\server\share` location keeps the name it always had.
 fn net_cache_name(root: &std::path::Path, target: Option<&std::path::Path>) -> String {
-    let hash = match target.filter(|t| !same_path(t, root)) {
+    let hash = match target.filter(|t| !arke_core::path::same(t, root)) {
         Some(target) => fnv(&PathBuf::from(format!(
             "{}|{}",
             root.display(),
@@ -859,21 +979,16 @@ fn one_walk_per_share(
 ) -> Vec<PathBuf> {
     let keys: Vec<String> = roots
         .iter()
-        .map(|root| {
-            unc(root)
-                .unwrap_or_else(|| root.clone())
-                .to_string_lossy()
-                .trim_end_matches(['\\', '/'])
-                .to_lowercase()
-        })
+        .map(|root| arke_core::path::key(&unc(root).unwrap_or_else(|| root.clone())))
         .collect();
     let covered = |i: usize| {
         keys.iter().enumerate().any(|(j, other)| {
             j != i
-                && ((other == &keys[i] && j < i)
-                    || keys[i]
-                        .strip_prefix(other.as_str())
-                        .is_some_and(|rest| rest.starts_with('\\')))
+                && if other == &keys[i] {
+                    j < i
+                } else {
+                    arke_core::path::key_within(&keys[i], other)
+                }
         })
     };
     roots
@@ -893,16 +1008,6 @@ fn one_walk_per_share(
         .collect()
 }
 
-/// Same path, ignoring case and trailing `\`
-pub(crate) fn same_path(a: &std::path::Path, b: &std::path::Path) -> bool {
-    let key = |p: &std::path::Path| {
-        p.to_string_lossy()
-            .trim_end_matches(['\\', '/'])
-            .to_lowercase()
-    };
-    key(a) == key(b)
-}
-
 /// Whether a local folder is in global search scope: `Some(true)` searched, `Some(false)` excluded
 /// itself. `None` when not applicable (network, global search off, or a parent or whole drive
 /// excluded; change it there or in settings). Reads settings only.
@@ -913,18 +1018,12 @@ pub(crate) fn local_search_state(
     if !st.global_search || is_network_path(path) {
         return None;
     }
-    let within = |root: &std::path::Path| {
-        let (p, r) = (
-            path.to_string_lossy().to_lowercase(),
-            root.to_string_lossy()
-                .trim_end_matches(['\\', '/'])
-                .to_lowercase(),
-        );
-        p == r
-            || p.strip_prefix(&r)
-                .is_some_and(|rest| rest.starts_with('\\'))
-    };
-    if st.search_excluded.iter().any(|e| same_path(e, path)) {
+    let within = |root: &std::path::Path| arke_core::path::is_within(path, root);
+    if st
+        .search_excluded
+        .iter()
+        .any(|e| arke_core::path::same(e, path))
+    {
         return Some(false);
     }
     let skipped = st.search_skipped_drives.iter().any(|d| within(d))
@@ -939,7 +1038,8 @@ pub(crate) fn toggle_local_exclusion(path: PathBuf, cx: &mut App) {
         s.update(
             |st| {
                 let before = st.search_excluded.len();
-                st.search_excluded.retain(|e| !same_path(e, &path));
+                st.search_excluded
+                    .retain(|e| !arke_core::path::same(e, &path));
                 if st.search_excluded.len() == before {
                     st.search_excluded.push(path);
                 }
@@ -1031,7 +1131,8 @@ pub(crate) fn distinct_volumes(
             Some(DriveTarget::Folder(folder)) => {
                 let real = resolve(folder);
                 let covered = roots.iter().zip(&targets).find(|(r, t)| {
-                    !matches!(t, Some(DriveTarget::Folder(_))) && is_within(&real, r.as_path())
+                    !matches!(t, Some(DriveTarget::Folder(_)))
+                        && arke_core::path::is_within(&real, r.as_path())
                 });
                 if let Some((other, _)) = covered {
                     log::info!(
@@ -1058,18 +1159,6 @@ pub(crate) fn distinct_volumes(
         kept.push(root.clone());
     }
     kept
-}
-
-/// Whether `path` is `root` or inside it (any letter case).
-fn is_within(path: &std::path::Path, root: &std::path::Path) -> bool {
-    let p = path.to_string_lossy().to_lowercase();
-    let r = root
-        .to_string_lossy()
-        .trim_end_matches(['\\', '/'])
-        .to_lowercase();
-    p == r
-        || p.strip_prefix(&r)
-            .is_some_and(|rest| rest.starts_with('\\'))
 }
 
 /// `%LOCALAPPDATA%\Arke\index.bin` (string handling only).
@@ -1135,6 +1224,21 @@ mod tests {
             Some("0.0.1-test".to_owned())
         );
         assert_eq!(service_outdated(None), Some("?".to_owned()));
+    }
+
+    /// An Arke update doesn't ask to update the service while the installed one is new enough.
+    #[test]
+    fn a_service_new_enough_is_not_outdated_after_an_arke_update() {
+        let min = (0, 12, 0);
+        assert!(service_adequate("0.12.0", "0.12.3", min));
+        assert!(service_adequate("0.12.1", "0.13.0", min));
+        assert!(service_adequate("0.12.0-rc.1", "0.12.2", min));
+        assert!(service_adequate("0.13.0-nightly.20261201", "0.12.2", min));
+        assert!(service_adequate("0.11.2", "0.11.2", min), "same version");
+        assert!(!service_adequate("0.11.2", "0.12.0", min));
+        assert!(!service_adequate("0.9.10", "0.12.0", min));
+        assert!(!service_adequate("garbage", "0.12.0", min));
+        assert!(!service_adequate("", "0.12.0", min));
     }
     use std::path::Path;
 
@@ -1203,7 +1307,10 @@ mod tests {
         );
         st.global_search = false;
         assert_eq!(local_search_state(&st, Path::new(r"C:\Work")), None);
-        assert!(same_path(Path::new(r"C:\Games\"), Path::new(r"c:\GAMES")));
+        assert!(arke_core::path::same(
+            Path::new(r"C:\Games\"),
+            Path::new(r"c:\GAMES")
+        ));
     }
 
     /// A `subst` drive is a folder of another drive, and a volume can have more than one letter:

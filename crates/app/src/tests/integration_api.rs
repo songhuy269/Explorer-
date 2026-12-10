@@ -73,6 +73,10 @@ impl api::Env for TestEnv {
             _ => Probe::Missing,
         }
     }
+
+    fn search(&self, _: &str, _: usize) -> Result<Vec<api::Hit>, api::ApiError> {
+        Err(api::ApiError::new(api::ErrorCode::Unavailable, "no index"))
+    }
 }
 
 fn answer(request: &str) -> (Value, Option<Action>) {
@@ -149,9 +153,7 @@ fn state_lists_tabs_and_both_sides_of_a_split(cx: &mut TestAppContext) {
 #[gpui::test]
 fn home_shows_as_its_own_kind(cx: &mut TestAppContext) {
     let (ws, cx) = start(cx);
-    ws.update_in(cx, |ws, window, cx| {
-        ws.open_home_for_test(false, window, cx);
-    });
+    open_home(cx, false);
     let value = state(&ws, cx);
     let pane = &value["windows"][0]["tabs"][0]["panes"][0];
     assert_eq!(pane["location"], json!({ "kind": "home" }));

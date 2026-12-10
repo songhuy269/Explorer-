@@ -25,6 +25,7 @@ pub mod hotkey;
 pub mod http;
 pub mod menu_handler;
 pub mod paths;
+pub mod shell_new;
 pub mod takeover;
 pub mod tray;
 pub mod types;
@@ -48,4 +49,12 @@ pub enum DriveEvent {
     Changed,
     /// A phone or other portable device came or went: the phone list is read again (#292).
     Phones,
+    /// A folder was renamed (File Explorer, another program): tabs showing it or something
+    /// under it follow it to the new path.
+    Renamed {
+        /// The path it had.
+        from: std::path::PathBuf,
+        /// The path it has now.
+        to: std::path::PathBuf,
+    },
 }

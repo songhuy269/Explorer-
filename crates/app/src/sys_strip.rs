@@ -41,11 +41,6 @@ mod sys {
         arke_platform::windows::icons::hicon_pixels(icon)
     }
 
-    pub(super) fn elevated() -> bool {
-        static ELEVATED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-        *ELEVATED.get_or_init(arke_platform::windows::elevation::is_elevated)
-    }
-
     pub(super) fn icon(exe: &std::path::Path, px: u32) -> Option<arke_core::thumbs::Thumbnail> {
         arke_platform::windows::icons::file_icon(exe, px)
     }
@@ -97,9 +92,6 @@ mod sys {
     pub(super) fn show_taskbar(_: bool) {}
     pub(super) fn tray_pixels(_: isize) -> Option<arke_core::thumbs::Thumbnail> {
         None
-    }
-    pub(super) fn elevated() -> bool {
-        false
     }
     pub(super) fn icon(_: &std::path::Path, _: u32) -> Option<arke_core::thumbs::Thumbnail> {
         None
@@ -181,6 +173,13 @@ pub(crate) fn strip(cx: &mut App) -> Option<Entity<SysStrip>> {
     });
     cx.set_global(StripGlobal(entity.clone()));
     Some(entity)
+}
+
+/// The app's strip if it was made and is on; for title rows drawn with a shared `App`.
+pub(crate) fn existing(cx: &App) -> Option<Entity<SysStrip>> {
+    let on = SettingsStore::try_global(cx).is_none_or(|s| s.read(cx).settings.title_system);
+    on.then(|| cx.try_global::<StripGlobal>().map(|g| g.0.clone()))
+        .flatten()
 }
 
 /// Shows the taskbar again when SH quits, if SH hid it. SH is going: nothing of it re-enters.
@@ -410,25 +409,6 @@ impl Render for SysStrip {
             .overflow_hidden()
             .items_center()
             .gap(theme::s_2())
-            // SH running as administrator: Windows refuses its drags to the desktop and to other
-            // programs (and theirs into it); the chip says so.
-            .when(sys::elevated(), |d| {
-                d.child(
-                    div()
-                        .id("sys-admin")
-                        .px(theme::s_6())
-                        .h(theme::s_20())
-                        .flex()
-                        .flex_none()
-                        .items_center()
-                        .rounded(theme::r_4())
-                        .bg(theme::danger())
-                        .text_color(gpui::white())
-                        .text_size(theme::fs_12())
-                        .child("Admin")
-                        .tooltip(crate::workspace::tooltip(t!("sys.elevated").to_string())),
-                )
-            })
             .children(buttons)
             .when(!now.windows.is_empty(), |d| d.child(separator()))
             .children(tray)

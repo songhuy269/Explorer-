@@ -49,17 +49,12 @@ fn current(ws: &Entity<Workspace>, cx: &mut VisualTestContext) -> PathBuf {
 }
 
 /// Settings › Keyboard shortcuts, narrowed to the rows matching `query`.
-fn open_shortcuts(ws: &Entity<Workspace>, cx: &mut VisualTestContext, query: &str) {
+fn open_shortcuts(cx: &mut VisualTestContext, query: &str) {
     cx.dispatch_action(crate::workspace::OpenSettings);
     cx.run_until_parked();
-    ws.update(cx, |ws, cx| {
-        ws.settings_category_for_test(&t!("settings.shortcuts"), cx);
-    });
+    settings_category(cx, &t!("settings.shortcuts"));
     cx.run_until_parked();
-    let search = read_settings(ws, cx, |p, _| p.shortcuts_search_for_test())
-        .expect("the search box should be drawn");
-    let focus = search.update(cx, |s, cx| gpui::Focusable::focus_handle(s, cx));
-    cx.update(|window, cx| window.focus(&focus, cx));
+    click(cx, "shortcuts-search");
     cx.simulate_input(query);
     cx.run_until_parked();
 }
@@ -78,8 +73,23 @@ fn click_named(cx: &mut VisualTestContext, selector: String) {
     cx.run_until_parked();
 }
 
-fn recording(ws: &Entity<Workspace>, cx: &mut VisualTestContext) -> Option<(&'static str, bool)> {
-    read_settings(ws, cx, |p, _| p.shortcut_recording_for_test()).flatten()
+/// The command whose new keys are awaited, as a screen reader reads its key button ("Go up, press
+/// the keys"), and whether the keys pressed are taken (Swap is offered).
+fn recording(cx: &mut VisualTestContext) -> Option<(&'static str, bool)> {
+    screen::connect(cx);
+    let screen = screen::Screen::read(cx);
+    let waiting = format!(", {}", t!("shortcuts.press"));
+    let name = screen
+        .with_role("Button")
+        .find_map(|n| n.label().strip_suffix(waiting.as_str()))?;
+    let id = COMMANDS
+        .iter()
+        .find(|c| c.label() == name)
+        .unwrap_or_else(|| panic!("{name:?} is a command"))
+        .id;
+    let swap = t!("shortcuts.swap");
+    let taken = screen.with_role("Button").any(|n| n.label() == swap);
+    Some((id, taken))
 }
 
 #[gpui::test]
@@ -128,7 +138,9 @@ fn the_list_agrees_with_the_keys_bound_by_default(cx: &mut TestAppContext) {
 fn every_command_is_named_in_every_language() {
     for command in COMMANDS {
         let key = format!("cmd.{}", command.id);
-        for locale in ["en", "zh-TW", "zh-CN", "ja", "de", "es", "pt-BR"] {
+        for locale in [
+            "en", "zh-TW", "zh-CN", "ja", "de", "es", "pt-BR", "ru", "fr", "ko",
+        ] {
             let name = t!(&key, locale = locale).into_owned();
             assert_ne!(name, key, "{key} has no {locale} name");
         }
@@ -247,18 +259,18 @@ fn recent_commands_come_first_and_a_typed_greater_than_switches(cx: &mut TestApp
 #[gpui::test]
 fn a_recorded_key_is_stored_and_works_at_once(cx: &mut TestAppContext) {
     let (ws, cx) = start(cx);
-    open_shortcuts(&ws, cx, "up one");
+    open_shortcuts(cx, "up one");
     click(cx, "shortcut-key-go_up");
-    assert_eq!(recording(&ws, cx), Some(("go_up", false)));
+    assert_eq!(recording(cx), Some(("go_up", false)));
 
     // A bare letter would be typing; it is not taken, and recording goes on.
     cx.simulate_keystrokes("u");
-    assert_eq!(recording(&ws, cx), Some(("go_up", false)));
+    assert_eq!(recording(cx), Some(("go_up", false)));
     assert!(shortcuts(cx).is_empty());
 
     cx.simulate_keystrokes("ctrl-shift-u");
     cx.run_until_parked();
-    assert_eq!(recording(&ws, cx), None);
+    assert_eq!(recording(cx), None);
     assert_eq!(
         shortcuts(cx),
         Overrides::from([("go_up".to_owned(), vec!["ctrl-shift-u".to_owned()])])
@@ -275,7 +287,7 @@ fn a_recorded_key_is_stored_and_works_at_once(cx: &mut TestAppContext) {
         cx.run_until_parked();
         std::thread::sleep(Duration::from_millis(5));
     }
-    let page = ws.update(cx, |ws, _| ws.shown_page_for_test());
+    let page = shown_page(cx);
     let up = cx.update(|_, cx| {
         let map = cx.key_bindings();
         map.borrow()
@@ -306,18 +318,98 @@ fn a_recorded_key_is_stored_and_works_at_once(cx: &mut TestAppContext) {
     assert_eq!(shown.first(), Some(&Some("Ctrl+Shift+U".to_owned())));
 }
 
+/// Waits for the folder to be `path` (folders load on their own thread).
+fn wait_for_folder(ws: &Entity<Workspace>, cx: &mut VisualTestContext, path: &str) {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while current(ws, cx) != Path::new(path) && Instant::now() < deadline {
+        cx.run_until_parked();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// #883: Windows reports Ctrl+Shift+- as the key `_` with no Shift. That is what is stored (the
+/// key map matches it that way) and it fires; what is shown is the keys pressed.
+#[gpui::test]
+fn a_recorded_shifted_symbol_is_stored_as_the_keyboard_reports_it_and_fires(
+    cx: &mut TestAppContext,
+) {
+    let (ws, cx) = start(cx);
+    open_shortcuts(cx, "up one");
+    click(cx, "shortcut-key-go_up");
+    cx.simulate_keystrokes("ctrl-_");
+    cx.run_until_parked();
+    assert_eq!(recording(cx), None);
+    assert_eq!(
+        shortcuts(cx),
+        Overrides::from([("go_up".to_owned(), vec!["ctrl-_".to_owned()])])
+    );
+    cx.simulate_keystrokes("ctrl-_");
+    wait_for_folder(&ws, cx, r"C:\a");
+    assert_eq!(current(&ws, cx), PathBuf::from(r"C:\a"));
+}
+
+/// #883: a letter with Ctrl+Shift is recorded and shown as before.
+#[gpui::test]
+fn a_recorded_shifted_letter_is_unchanged(cx: &mut TestAppContext) {
+    let (_ws, cx) = start(cx);
+    open_shortcuts(cx, "up one");
+    click(cx, "shortcut-key-go_up");
+    // A free letter (Ctrl+Shift+N is New folder's, which would ask about the clash instead).
+    cx.simulate_keystrokes("ctrl-shift-u");
+    cx.run_until_parked();
+    assert_eq!(
+        shortcuts(cx),
+        Overrides::from([("go_up".to_owned(), vec!["ctrl-shift-u".to_owned()])])
+    );
+    let shown = cx.update(|_, cx| crate::commands::display("ctrl-shift-u", cx));
+    assert_eq!(shown, "Ctrl+Shift+U");
+}
+
+/// #883: a key saved before the fix, `ctrl-_`, is read as it was and still fires.
+#[gpui::test]
+fn a_saved_shifted_symbol_key_still_loads_and_fires(cx: &mut TestAppContext) {
+    let (ws, cx) = start(cx);
+    cx.update(|_, cx| {
+        SettingsStore::global(cx).update(cx, |store, cx| {
+            store.update(
+                |s| crate::commands::assign(&mut s.shortcuts, "go_up", "ctrl-_", false),
+                cx,
+            );
+        });
+    });
+    cx.run_until_parked();
+    assert_eq!(
+        crate::commands::canonical("ctrl-_").as_deref(),
+        Some("ctrl-_")
+    );
+    cx.simulate_keystrokes("ctrl-_");
+    wait_for_folder(&ws, cx, r"C:\a");
+    assert_eq!(current(&ws, cx), PathBuf::from(r"C:\a"));
+}
+
+#[gpui::test]
+fn a_command_is_found_by_its_second_key(cx: &mut TestAppContext) {
+    let (_ws, cx) = start(cx);
+    // Next tab is Ctrl+Tab and Ctrl+PageDown; the search finds it by either.
+    open_shortcuts(cx, "pagedown");
+    assert!(
+        cx.debug_bounds("shortcut-key-next_tab").is_some(),
+        "Next tab should be listed for its second key"
+    );
+}
+
 #[gpui::test]
 fn escape_stops_recording_and_changes_nothing(cx: &mut TestAppContext) {
-    let (ws, cx) = start(cx);
-    open_shortcuts(&ws, cx, "up one");
+    let (_ws, cx) = start(cx);
+    open_shortcuts(cx, "up one");
     click(cx, "shortcut-key-go_up");
-    assert!(recording(&ws, cx).is_some());
+    assert!(recording(cx).is_some());
     cx.simulate_keystrokes("escape");
     cx.run_until_parked();
-    assert_eq!(recording(&ws, cx), None);
+    assert_eq!(recording(cx), None);
     assert!(shortcuts(cx).is_empty());
     // Settings is still open: Esc only ended the recording.
-    assert!(read_settings(&ws, cx, |p, _| p.shortcuts_search_for_test()).is_some());
+    assert_eq!(shown_page(cx), Some(t!("settings.title").into_owned()));
 }
 
 /// How many keys are bound to Go up (Backspace in the list is not one that can be changed).
@@ -338,11 +430,11 @@ fn backspace_clears_a_key_and_reset_brings_it_back(cx: &mut TestAppContext) {
     // The default key, once for each page it works on.
     let default = go_up_keys(cx);
     assert!(default > 0);
-    open_shortcuts(&ws, cx, "up one");
+    open_shortcuts(cx, "up one");
     click(cx, "shortcut-key-go_up");
     cx.simulate_keystrokes("backspace");
     cx.run_until_parked();
-    assert_eq!(recording(&ws, cx), None);
+    assert_eq!(recording(cx), None);
     assert_eq!(
         shortcuts(cx),
         Overrides::from([("go_up".to_owned(), Vec::new())])
@@ -356,7 +448,7 @@ fn backspace_clears_a_key_and_reset_brings_it_back(cx: &mut TestAppContext) {
             .settings
             .shortcuts
             .clone();
-        crate::commands::shown_key(crate::commands::find("go_up").unwrap(), &overrides)
+        crate::commands::shown_key(crate::commands::find("go_up").unwrap(), &overrides, cx)
     });
     assert_eq!(shown, None);
 
@@ -380,20 +472,61 @@ fn backspace_clears_a_key_and_reset_brings_it_back(cx: &mut TestAppContext) {
     assert_eq!(go_up_keys(cx), default);
 }
 
+/// #508: Space opening Quick Look is the key of a command in the list, so clearing it turns the
+/// key off, and Reset brings it back.
+#[gpui::test]
+fn clearing_the_quick_look_key_stops_space_opening_it(cx: &mut TestAppContext) {
+    let (ws, cx) = start(cx);
+    let view = ws.update(cx, |ws, _| ws.active_view().clone());
+    let open = |cx: &mut VisualTestContext| view.update(cx, |v, _| v.quick_look.open);
+    cx.simulate_keystrokes("down space");
+    assert!(open(cx), "Space opens Quick Look by default");
+    cx.simulate_keystrokes("space");
+    assert!(!open(cx), "and closes it");
+    cx.simulate_keystrokes("shift-space");
+    assert!(
+        open(cx),
+        "Shift+Space opens it too, as before it was a command"
+    );
+    cx.simulate_keystrokes("space");
+    assert!(!open(cx));
+
+    cx.update(|_, cx| {
+        SettingsStore::global(cx).update(cx, |s, cx| {
+            s.update(
+                |st| crate::commands::clear(&mut st.shortcuts, "quick_look"),
+                cx,
+            );
+        });
+    });
+    cx.run_until_parked();
+    cx.simulate_keystrokes("space");
+    assert!(!open(cx), "no key: Space does nothing");
+
+    cx.update(|_, cx| {
+        SettingsStore::global(cx).update(cx, |s, cx| {
+            s.update(|st| st.shortcuts.clear(), cx);
+        });
+    });
+    cx.run_until_parked();
+    cx.simulate_keystrokes("space");
+    assert!(open(cx), "the default key is back");
+}
+
 /// #604: only a lone Backspace clears; with a modifier it is an ordinary key to record or ignore.
 #[gpui::test]
 fn backspace_with_a_modifier_does_not_clear(cx: &mut TestAppContext) {
-    let (ws, cx) = start(cx);
-    open_shortcuts(&ws, cx, "up one");
+    let (_ws, cx) = start(cx);
+    open_shortcuts(cx, "up one");
     click(cx, "shortcut-key-go_up");
     // Shift+Backspace cannot be a shortcut, so it is ignored and recording goes on.
     cx.simulate_keystrokes("shift-backspace");
-    assert_eq!(recording(&ws, cx), Some(("go_up", false)));
+    assert_eq!(recording(cx), Some(("go_up", false)));
     assert!(shortcuts(cx).is_empty());
     // Ctrl+Backspace can be one: it records like any other key.
     cx.simulate_keystrokes("ctrl-backspace");
     cx.run_until_parked();
-    assert_eq!(recording(&ws, cx), None);
+    assert_eq!(recording(cx), None);
     assert_eq!(
         shortcuts(cx),
         Overrides::from([("go_up".to_owned(), vec!["ctrl-backspace".to_owned()])])
@@ -403,17 +536,17 @@ fn backspace_with_a_modifier_does_not_clear(cx: &mut TestAppContext) {
 #[gpui::test]
 fn a_key_another_command_has_can_be_swapped(cx: &mut TestAppContext) {
     let (ws, cx) = start(cx);
-    open_shortcuts(&ws, cx, "up one");
+    open_shortcuts(cx, "up one");
     click(cx, "shortcut-key-go_up");
     cx.simulate_keystrokes("ctrl-t");
     cx.run_until_parked();
     // Nothing changes until the choice is made.
-    assert_eq!(recording(&ws, cx), Some(("go_up", true)));
+    assert_eq!(recording(cx), Some(("go_up", true)));
     assert!(shortcuts(cx).is_empty());
 
     // Cancel keeps both as they were.
     click_named(cx, "shortcut-cancel-go_up".to_owned());
-    assert_eq!(recording(&ws, cx), None);
+    assert_eq!(recording(cx), None);
     assert!(shortcuts(cx).is_empty());
 
     // Swap: Go up takes Ctrl+T and "Go to folder" takes Alt+Up.
@@ -421,7 +554,7 @@ fn a_key_another_command_has_can_be_swapped(cx: &mut TestAppContext) {
     cx.simulate_keystrokes("ctrl-t");
     cx.run_until_parked();
     click_named(cx, "shortcut-swap-go_up".to_owned());
-    assert_eq!(recording(&ws, cx), None);
+    assert_eq!(recording(cx), None);
     assert_eq!(
         shortcuts(cx),
         Overrides::from([
@@ -447,7 +580,7 @@ fn a_key_another_command_has_can_be_swapped(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn shortcuts_reset_one_by_one_or_all_together(cx: &mut TestAppContext) {
-    let (ws, cx) = start(cx);
+    let (_ws, cx) = start(cx);
     cx.update(|_, cx| {
         SettingsStore::global(cx).update(cx, |store, cx| {
             store.update(
@@ -471,7 +604,7 @@ fn shortcuts_reset_one_by_one_or_all_together(cx: &mut TestAppContext) {
         assert_eq!(refresh, 0);
     });
 
-    open_shortcuts(&ws, cx, "up one");
+    open_shortcuts(cx, "up one");
     click(cx, "shortcut-reset-go_up");
     assert_eq!(
         shortcuts(cx),
@@ -627,7 +760,7 @@ fn ctrl_n_opens_a_new_window_on_the_folder_and_without_one_on_a_page(cx: &mut Te
     // On a page there is no folder: the new window starts where new windows do.
     cx.dispatch_action(crate::workspace::OpenSettings);
     cx.run_until_parked();
-    assert!(ws.update(cx, |ws, _| ws.shown_page_for_test()).is_some());
+    assert!(shown_page(cx).is_some());
     cx.dispatch_action(crate::workspace::NewWindow);
     cx.run_until_parked();
     assert_eq!(crate::instance::take_new_windows(), [None]);
@@ -689,17 +822,80 @@ fn open_in_terminal_and_duplicate_tab_are_commands_without_a_key(cx: &mut TestAp
     }
 }
 
+/// #880: "Show or hide file name extensions" is a command with no key by default, in the palette
+/// and in Settings > Keyboard shortcuts; running it flips the setting the view options' switch
+/// flips.
+#[gpui::test]
+fn the_extensions_command_toggles_the_setting_and_is_listed(cx: &mut TestAppContext) {
+    let (ws, cx) = start(cx);
+    let command = COMMANDS
+        .iter()
+        .find(|c| c.id == "toggle_extensions")
+        .expect("toggle_extensions is a command");
+    assert!(command.default_keys().is_empty() && !command.changes_files);
+    let shown = |cx: &mut VisualTestContext| {
+        cx.update(|_, cx| SettingsStore::global(cx).read(cx).settings.show_extensions)
+    };
+    let before = shown(cx);
+
+    cx.simulate_keystrokes("ctrl-shift-p");
+    cx.run_until_parked();
+    cx.simulate_input("name extensions");
+    cx.run_until_parked();
+    assert_eq!(
+        labels(&ws, cx).first(),
+        Some(&t!("cmd.toggle_extensions").into_owned())
+    );
+    assert_eq!(
+        palette(&ws, cx)
+            .update(cx, |p, _| p.row_shortcuts())
+            .first(),
+        Some(&None),
+        "no key"
+    );
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert_eq!(shown(cx), !before);
+
+    open_shortcuts(cx, "extensions");
+    assert!(cx.debug_bounds("shortcut-key-toggle_extensions").is_some());
+}
+
+/// #878: "Go to Home" is a command, with no key by default (File Explorer on Windows 11 gives
+/// Alt+Home nothing).
+#[gpui::test]
+fn go_to_home_is_a_command(cx: &mut TestAppContext) {
+    let (ws, cx) = start(cx);
+    cx.simulate_keystrokes("ctrl-shift-p");
+    cx.run_until_parked();
+    cx.simulate_input("go to home");
+    cx.run_until_parked();
+    assert_eq!(
+        labels(&ws, cx).first(),
+        Some(&t!("cmd.go_home").into_owned())
+    );
+    assert_eq!(
+        palette(&ws, cx)
+            .update(cx, |p, _| p.row_shortcuts())
+            .first(),
+        Some(&None)
+    );
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("home-path-row").is_some(), "Home shows");
+}
+
 #[gpui::test]
 fn open_in_terminal_is_in_the_shortcuts_list(cx: &mut TestAppContext) {
-    let (ws, cx) = start(cx);
-    open_shortcuts(&ws, cx, "terminal");
+    let (_ws, cx) = start(cx);
+    open_shortcuts(cx, "terminal");
     assert!(cx.debug_bounds("shortcut-key-open_terminal").is_some());
 }
 
 #[gpui::test]
 fn duplicate_tab_is_in_the_shortcuts_list(cx: &mut TestAppContext) {
-    let (ws, cx) = start(cx);
-    open_shortcuts(&ws, cx, "duplicate");
+    let (_ws, cx) = start(cx);
+    open_shortcuts(cx, "duplicate");
     assert!(cx.debug_bounds("shortcut-key-duplicate_tab").is_some());
 }
 

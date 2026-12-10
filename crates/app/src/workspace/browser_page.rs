@@ -823,8 +823,8 @@ impl Workspace {
             )
             .child(self.refresh_button(view, page.app, cx))
             .child(super::drag_area("browser-drag", cx).flex_1().h_full())
-            .children(crate::sys_strip::strip(cx))
-            .child(crate::explorer::caption_buttons(window));
+            // The strip and the window buttons, unless the tabs' title row has them.
+            .children(Self::page_caption(window, cx));
         let body = self.dock_body(page, cx);
         Some(
             div()

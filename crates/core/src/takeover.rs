@@ -117,6 +117,11 @@ pub fn route_argument(arg: &str) -> Route {
         // Git Bash and friends pass `E:/notes`; the rest of Arke (and Explorer) want backslashes.
         // UNC paths are left alone.
         let drive = !parsing.starts_with(r"\\");
+        // A bare `\\server` (Win+R `\\192.168.1.5`): Arke lists its shares (#676). Only here: an
+        // Explorer window showing one is still left to Explorer ([`classify`]).
+        if let Some(server) = bare_server(parsing) {
+            return Route::Arke(Target::Folder(PathBuf::from(format!(r"\\{server}"))));
+        }
         let parsing = if drive && parsing.contains('/') {
             std::borrow::Cow::Owned(parsing.replace('/', "\\"))
         } else {
@@ -133,6 +138,14 @@ pub fn route_argument(arg: &str) -> Route {
         return Route::Explorer(parsing.to_owned());
     }
     Route::Arke(Target::Folder(PathBuf::from(parsing)))
+}
+
+/// The server's name in a bare `\\server` (or `\\server\`); `None` for anything else, device paths
+/// (`\\?\`, `\\.\`) included.
+fn bare_server(name: &str) -> Option<&str> {
+    let server = name.strip_prefix(r"\\")?.trim_end_matches('\\');
+    (!server.is_empty() && !server.contains(['\\', '/']) && !matches!(server, "?" | "."))
+        .then_some(server)
 }
 
 /// `X:\...` or `\\server\share\...`; not device paths (`\\?\`, `\\.\`) or a bare `\\server`.
@@ -160,18 +173,6 @@ fn inside_archive(name: &str) -> bool {
             .and_then(|e| e.to_str())
             .is_some_and(|e| ARCHIVE_EXTENSIONS.iter().any(|a| a.eq_ignore_ascii_case(e)))
     })
-}
-
-/// Whether `path` is `root` or inside it (case-insensitive, whole components only).
-pub fn within(path: &Path, root: &Path) -> bool {
-    let path = path.to_string_lossy();
-    let root = root.to_string_lossy();
-    let root = root.trim_end_matches('\\');
-    if root.is_empty() || path.len() < root.len() || !path.is_char_boundary(root.len()) {
-        return false;
-    }
-    let (head, tail) = path.split_at(root.len());
-    head.eq_ignore_ascii_case(root) && (tail.is_empty() || tail.starts_with('\\'))
 }
 
 /// Whether the window watcher moves an Explorer window showing `target` to Arke. A window that opens
@@ -521,7 +522,7 @@ impl GivenBack {
 
 fn same_target(a: &Target, b: &Target) -> bool {
     match (a, b) {
-        (Target::Folder(a), Target::Folder(b)) => same_path(a, b),
+        (Target::Folder(a), Target::Folder(b)) => crate::path::same(a, b),
         (a, b) => a == b,
     }
 }
@@ -531,7 +532,7 @@ fn same_target(a: &Target, b: &Target) -> bool {
 pub fn allowed_by_test_root(target: &Target, root: Option<&Path>) -> bool {
     match (root, target) {
         (None, _) => true,
-        (Some(root), Target::Folder(path)) => within(path, root),
+        (Some(root), Target::Folder(path)) => crate::path::is_within(path, root),
         (Some(_), _) => false,
     }
 }
@@ -545,7 +546,7 @@ pub fn selected_names(folder: &Path, items: &[String]) -> Vec<String> {
         let (Some(parent), Some(name)) = (item.parent(), item.file_name()) else {
             continue;
         };
-        if !same_path(parent, folder) {
+        if !crate::path::same(parent, folder) {
             continue;
         }
         let name = name.to_string_lossy().into_owned();
@@ -554,22 +555,6 @@ pub fn selected_names(folder: &Path, items: &[String]) -> Vec<String> {
         }
     }
     names
-}
-
-/// Whether `a` and `b` name the same folder: case-insensitive (non-ASCII letters too, as NTFS
-/// compares them), `/` taken as `\`, trailing separators ignored.
-pub fn same_path(a: &Path, b: &Path) -> bool {
-    let a = a.to_string_lossy();
-    let b = b.to_string_lossy();
-    let a = a.trim_end_matches(['\\', '/']);
-    let b = b.trim_end_matches(['\\', '/']);
-    let fold = |s: &str| {
-        s.chars()
-            .map(|c| if c == '/' { '\\' } else { c })
-            .flat_map(char::to_lowercase)
-            .collect::<String>()
-    };
-    a.eq_ignore_ascii_case(b) || fold(a) == fold(b)
 }
 
 /// How long a "leave this one to Explorer" mark stays valid.
@@ -601,7 +586,7 @@ impl Bypass {
         let Some(ix) = self
             .entries
             .iter()
-            .position(|(folder, _)| same_path(folder, location))
+            .position(|(folder, _)| crate::path::same(folder, location))
         else {
             return false;
         };
@@ -614,7 +599,7 @@ impl Bypass {
     pub fn holds(&self, location: &Path, now: Instant) -> bool {
         self.entries
             .iter()
-            .any(|(folder, until)| *until > now && same_path(folder, location))
+            .any(|(folder, until)| *until > now && crate::path::same(folder, location))
     }
 
     /// Number of live marks.
@@ -632,9 +617,176 @@ impl Bypass {
     }
 }
 
+/// How long a drive Arke handed to File Explorer stays with it after the last request for a folder
+/// on it (#470).
+pub const HANDOFF_TTL: Duration = Duration::from_mins(10);
+
+/// Drives Arke handed to File Explorer, a blank disc to burn (#470): every request for a folder on
+/// one is left to File Explorer while the mark lasts, so the windows Explorer opens on it while
+/// it burns (after preparing the disc, say) aren't taken back. Each request seen keeps the drive
+/// handed over for another [`HANDOFF_TTL`].
+#[derive(Debug, Default)]
+pub struct DriveHandoff {
+    roots: Vec<(PathBuf, Instant)>,
+}
+
+impl DriveHandoff {
+    /// Hands the drive at `root` to File Explorer.
+    pub fn add(&mut self, root: &Path, now: Instant) {
+        self.prune(now);
+        self.roots.retain(|(r, _)| !crate::path::same(r, root));
+        self.roots.push((root.to_path_buf(), now + HANDOFF_TTL));
+    }
+
+    /// Whether `location` is on a drive handed to File Explorer; if so, the drive stays handed
+    /// over for another [`HANDOFF_TTL`].
+    pub fn covers(&mut self, location: &Path, now: Instant) -> bool {
+        self.prune(now);
+        let at = crate::path::key(location);
+        let Some(entry) = self
+            .roots
+            .iter_mut()
+            .find(|(root, _)| at.starts_with(&crate::path::key(root)))
+        else {
+            return false;
+        };
+        entry.1 = now + HANDOFF_TTL;
+        true
+    }
+
+    fn prune(&mut self, now: Instant) {
+        self.roots.retain(|(_, until)| *until > now);
+    }
+}
+
+/// How many times the same request may come within [`REPEAT_WINDOW`] before Arke stops acting on
+/// it (#913): something Arke hands to the shell that the shell hands straight back to Arke would
+/// otherwise go round for ever, a window each time.
+pub const REPEAT_LIMIT: usize = 4;
+
+/// See [`REPEAT_LIMIT`].
+pub const REPEAT_WINDOW: Duration = Duration::from_secs(5);
+
+/// What [`Repeats::note`] says about a request.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Repeat {
+    /// Act on it.
+    Go,
+    /// It came more than [`REPEAT_LIMIT`] times within [`REPEAT_WINDOW`]: leave it alone.
+    Stop {
+        /// The first refusal since it started coming back: the one to log.
+        first: bool,
+    },
+}
+
+/// The requests of the last [`REPEAT_WINDOW`] for each target, to stop a loop between Arke and the
+/// shell ([`REPEAT_LIMIT`]). Times are milliseconds of a clock the caller picks (Unix time when
+/// several processes share the record, [`Self::to_text`]); one that goes back drops what came
+/// "later". Targets compare without case and without trailing separators.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Repeats {
+    /// Each request: its target's key and when it came, oldest first.
+    seen: Vec<(String, u64)>,
+    /// Targets refused since they started coming back (logged once).
+    stopped: Vec<String>,
+}
+
+impl Repeats {
+    /// Notes a request for `target` at `now_ms` and says whether to act on it. A target that was
+    /// stopped goes again once it has not come for [`REPEAT_WINDOW`].
+    pub fn note(&mut self, target: &str, now_ms: u64) -> Repeat {
+        let window = u64::try_from(REPEAT_WINDOW.as_millis()).unwrap_or(u64::MAX);
+        let key = repeat_key(target);
+        self.seen
+            .retain(|(_, at)| *at <= now_ms && now_ms - *at < window);
+        let seen = &self.seen;
+        self.stopped
+            .retain(|key| seen.iter().any(|(k, _)| k == key));
+        let before = self.seen.iter().filter(|(k, _)| *k == key).count();
+        self.seen.push((key.clone(), now_ms));
+        if before < REPEAT_LIMIT {
+            return Repeat::Go;
+        }
+        let first = !self.stopped.contains(&key);
+        if first {
+            self.stopped.push(key);
+        }
+        Repeat::Stop { first }
+    }
+
+    /// The record as text, for processes that each live too briefly to keep it (the folder
+    /// handler's `arke.exe`): one line per request, `<ms>\t<target>`, and `!\t<target>` for each
+    /// target stopped.
+    pub fn to_text(&self) -> String {
+        let seen = self.seen.iter().map(|(key, at)| format!("{at}\t{key}\n"));
+        let stopped = self.stopped.iter().map(|key| format!("!\t{key}\n"));
+        seen.chain(stopped).collect()
+    }
+
+    /// Reads [`Self::to_text`]'s text; lines it doesn't understand (a write another process cut
+    /// short) are skipped.
+    pub fn from_text(text: &str) -> Self {
+        let mut repeats = Self::default();
+        for line in text.lines() {
+            let Some((head, key)) = line.split_once('\t') else {
+                continue;
+            };
+            if key.is_empty() {
+                continue;
+            }
+            if head == "!" {
+                repeats.stopped.push(key.to_owned());
+            } else if let Ok(at) = head.parse::<u64>() {
+                repeats.seen.push((key.to_owned(), at));
+            }
+        }
+        repeats
+    }
+}
+
+/// How [`Repeats`] names a target: trimmed, without trailing separators, in lowercase, on one
+/// line.
+fn repeat_key(target: &str) -> String {
+    target
+        .trim()
+        .trim_end_matches(['\\', '/'])
+        .to_lowercase()
+        .replace(['\t', '\r', '\n'], " ")
+}
+
+/// The text [`Repeats`] counts a [`Target`] by.
+pub fn target_key(target: &Target) -> String {
+    match target {
+        Target::Folder(path) => path.to_string_lossy().into_owned(),
+        Target::Home => HOME.to_owned(),
+        Target::RecycleBin => RECYCLE_BIN.to_owned(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// #470: a drive handed to File Explorer covers its root and every folder on it, not other
+    /// drives; each request keeps it handed over, and it lapses after [`HANDOFF_TTL`] without one.
+    #[test]
+    fn a_drive_handed_to_explorer_covers_its_folders_while_used() {
+        let mut handoff = DriveHandoff::default();
+        let t0 = Instant::now();
+        handoff.add(Path::new(r"E:\"), t0);
+        assert!(handoff.covers(Path::new(r"E:\"), t0));
+        assert!(handoff.covers(Path::new(r"e:\Staging\a"), t0));
+        assert!(!handoff.covers(Path::new(r"D:\"), t0));
+        assert!(!handoff.covers(Path::new(r"C:\E"), t0));
+        // A request near the end keeps it handed over.
+        let almost = HANDOFF_TTL.saturating_sub(Duration::from_secs(1));
+        let late = t0 + almost;
+        assert!(handoff.covers(Path::new(r"E:\"), late));
+        assert!(handoff.covers(Path::new(r"E:\"), late + almost));
+        // Without one for that long, it lapses.
+        let gone = late + HANDOFF_TTL * 2;
+        assert!(!handoff.covers(Path::new(r"E:\"), gone));
+    }
 
     const FS: ShellAttrs = ShellAttrs {
         filesystem: true,
@@ -756,6 +908,15 @@ mod tests {
             arke(folder("docs")),
             "relative stays"
         );
+        // A bare server (Win+R `\\192.168.1.5`, #676): Arke lists its shares.
+        assert_eq!(route_argument(r"\\nas"), arke(folder(r"\\nas")));
+        assert_eq!(
+            route_argument(r"\\192.168.1.5\"),
+            arke(folder(r"\\192.168.1.5"))
+        );
+        for not_a_server in [r"\\?\", r"\\.\", r"\\", r"\\nas\share", r"C:\"] {
+            assert_eq!(bare_server(not_a_server), None, "{not_a_server}");
+        }
         for home in [
             "::{20D04FE0-3AEA-1069-A2D8-08002B30309D}",
             "shell:::{F874310E-B6B7-47DC-BC84-B9E6B38F5903}",
@@ -797,7 +958,6 @@ mod tests {
         );
         assert_eq!(route_argument("ftp://host/x"), explorer("ftp://host/x"));
         assert_eq!(route_argument(r"\\?\C:\x"), explorer(r"\\?\C:\x"));
-        assert_eq!(route_argument(r"\\server"), explorer(r"\\server"));
         assert_eq!(
             route_argument(r"C:\Temp\a.zip\inner"),
             explorer(r"C:\Temp\a.zip\inner")
@@ -831,7 +991,6 @@ mod tests {
             "::{26EE0668-A00A-44D7-9371-BEB064C98683}",
             "shell:NetworkPlacesFolder",
             r"C:\Temp\a.zip\inner",
-            r"\\server",
         ] {
             let Route::Explorer(target) = route_argument(arg) else {
                 panic!("{arg} should go to Explorer");
@@ -839,19 +998,6 @@ mod tests {
             let parsing = target.strip_prefix("shell:").unwrap_or(&target);
             assert_eq!(classify(parsing, ShellAttrs::default()), None, "{arg}");
         }
-    }
-
-    #[test]
-    fn within_matches_whole_components() {
-        let root = Path::new(r"C:\Temp\arke-test");
-        assert!(within(Path::new(r"C:\Temp\arke-test"), root));
-        assert!(within(Path::new(r"c:\temp\ARKE-TEST\sub\x"), root));
-        assert!(within(Path::new(r"C:\Temp\arke-test\"), root));
-        assert!(!within(Path::new(r"C:\Temp\arke-test2"), root));
-        assert!(!within(Path::new(r"C:\Temp"), root));
-        assert!(!within(Path::new(r"D:\Temp\arke-test"), root));
-        assert!(within(Path::new(r"C:\x"), Path::new(r"C:\")));
-        assert!(!within(Path::new(r"C:\x"), Path::new("")));
     }
 
     #[test]
@@ -906,24 +1052,6 @@ mod tests {
         // Expired marks don't count.
         assert!(!bypass.take(Path::new(r"C:\x"), t0 + BYPASS_TTL));
         assert!(bypass.is_empty());
-    }
-
-    #[test]
-    fn same_path_ignores_case_separators_and_trailing_slashes() {
-        assert!(same_path(Path::new(r"C:\Work\"), Path::new(r"c:\WORK")));
-        assert!(same_path(
-            Path::new("C:/Work/Docs"),
-            Path::new(r"C:\work\docs\")
-        ));
-        assert!(same_path(
-            Path::new("D:\\\u{c4}rger"),
-            Path::new("d:\\\u{e4}RGER")
-        ));
-        assert!(!same_path(Path::new(r"C:\Work"), Path::new(r"C:\Work2")));
-        assert!(!same_path(
-            Path::new(r"C:\Work"),
-            Path::new(r"C:\Work\Docs")
-        ));
     }
 
     #[expect(
@@ -1387,6 +1515,84 @@ mod tests {
         assert!(!bypass.holds(Path::new(r"C:\t\a.txt"), t0));
         assert!(!bypass.holds(Path::new(r"C:\t"), t0 + BYPASS_TTL));
         assert!(bypass.take(Path::new(r"C:\t"), t0));
+    }
+
+    /// #913: the same target coming back more than [`REPEAT_LIMIT`] times within
+    /// [`REPEAT_WINDOW`] is stopped, logged once, and goes again once it has been quiet that long.
+    /// Other targets are counted on their own; case and trailing separators don't matter.
+    #[test]
+    fn a_target_that_keeps_coming_back_is_stopped() {
+        let mut repeats = Repeats::default();
+        let window = u64::try_from(REPEAT_WINDOW.as_millis()).unwrap_or(u64::MAX);
+        let mut t = 1_000_000;
+        for _ in 0..REPEAT_LIMIT {
+            assert_eq!(repeats.note(r"C:\dl\w.7z", t), Repeat::Go);
+            t += 130;
+        }
+        assert_eq!(
+            repeats.note(r"c:\DL\W.7z", t),
+            Repeat::Stop { first: true },
+            "the loop the email showed, a request every 130 ms"
+        );
+        t += 130;
+        assert_eq!(
+            repeats.note(r"C:\dl\w.7z\", t),
+            Repeat::Stop { first: false },
+            "logged once"
+        );
+        assert_eq!(repeats.note(r"C:\dl\other.7z", t), Repeat::Go);
+        // Still coming: still stopped.
+        for _ in 0..20 {
+            t += 130;
+            assert_eq!(
+                repeats.note(r"C:\dl\w.7z", t),
+                Repeat::Stop { first: false }
+            );
+        }
+        // Quiet for the whole window: asked once more, it goes.
+        t += window;
+        assert_eq!(repeats.note(r"C:\dl\w.7z", t), Repeat::Go);
+        // Requests spread out wider than the window never stop.
+        let mut spread = Repeats::default();
+        for n in 0..10 {
+            assert_eq!(spread.note("shell:::{X}", n * (window / 2 + 1)), Repeat::Go);
+        }
+    }
+
+    /// The folder handler's `arke.exe` lives too briefly to keep the count: it goes through a
+    /// file, which reads back what it wrote and skips what a cut-short write left.
+    #[test]
+    fn repeats_survive_as_text() {
+        let mut repeats = Repeats::default();
+        for n in 0..=REPEAT_LIMIT as u64 {
+            repeats.note("shell:::{20D04FE0}\\\\?\\usb#phone", 10 + n);
+        }
+        let text = repeats.to_text();
+        let mut read = Repeats::from_text(&text);
+        assert_eq!(read, repeats);
+        assert_eq!(
+            read.note("shell:::{20D04FE0}\\\\?\\usb#phone", 20),
+            Repeat::Stop { first: false },
+            "stopped, and already logged by an earlier process"
+        );
+        let garbage = Repeats::from_text("12\tc:\\a\nnot a line\n\t\n!\t\n34\n13\tc:\\a\n");
+        assert_eq!(
+            garbage,
+            Repeats {
+                seen: vec![(r"c:\a".to_owned(), 12), (r"c:\a".to_owned(), 13)],
+                stopped: Vec::new(),
+            }
+        );
+        // A clock that went back drops what came "later" rather than counting it.
+        let mut back = Repeats::from_text("500\tx\n500\tx\n500\tx\n500\tx\n");
+        assert_eq!(back.note("x", 100), Repeat::Go);
+    }
+
+    #[test]
+    fn targets_have_keys() {
+        assert_eq!(target_key(&folder(r"C:\dl")), r"C:\dl");
+        assert_eq!(target_key(&Target::Home), HOME);
+        assert_eq!(target_key(&Target::RecycleBin), RECYCLE_BIN);
     }
 
     #[test]
