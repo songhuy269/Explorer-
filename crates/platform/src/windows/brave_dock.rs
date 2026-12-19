@@ -668,14 +668,7 @@ pub fn release_all() {
             // As their tab closing would: they quit with SH.
             quit(raw, styles, app, true);
         } else {
-            let mut at = RECT::default();
-            // SAFETY: a plain query on a handle; a window gone makes it fail.
-            let size = if unsafe { GetWindowRect(window, &raw mut at) }.is_ok() {
-                (at.left, at.top, at.right - at.left, at.bottom - at.top)
-            } else {
-                GIVEN_BACK
-            };
-            undock(raw, styles, size);
+            undock(raw, styles, on_screen(window).unwrap_or(GIVEN_BACK));
         }
     }
 }
@@ -702,6 +695,10 @@ struct Docked {
     at: Option<(i32, i32, i32, i32)>,
     /// Its styles from before, to give it back when it hides itself (SH).
     styles: Styles,
+    /// SH: Claude, ChatGPT, Zalo: while their tab is hidden the window is moved off the
+    /// screens ([`park`]) instead of hidden. Hidden, their page stopped drawing and showed black
+    /// for a while when the tab came back; moved back, it shows at once, as it was.
+    park: bool,
 }
 
 thread_local! {
@@ -737,7 +734,17 @@ unsafe extern "system" fn on_guard(
     // in the notification area): it is given back, hidden, as its own window, and the tab says
     // it was closed. Showing it again against the program's will left it stuck (#claude-x).
     // A hide SH made comes with `at` cleared first; one already undone shows the window visible.
+    // SH: only those programs (their close button hides them in the notification area), and
+    // not when Windows hides it with SH's window (SH minimized, Show desktop): Brave's window
+    // was let go then, and later showed up on the desktop on its own, out of SH.
+    // SAFETY: plain queries on handles; a window gone answers false.
+    let owner_out = unsafe {
+        let owner = self::hwnd(docked.owner);
+        IsIconic(owner).as_bool() || !IsWindowVisible(owner).as_bool()
+    };
     if event == EVENT_OBJECT_HIDE
+        && docked.park
+        && !owner_out
         && docked.at.is_some()
         // SAFETY: a plain query on the handle the event named.
         && !unsafe { IsWindowVisible(hwnd) }.as_bool()
@@ -761,7 +768,13 @@ unsafe extern "system" fn on_guard(
         return;
     }
     match docked.at {
-        Some(at) => put(raw, docked.owner, at),
+        Some(at) => {
+            // Hidden with SH's window: Windows shows it again with SH's.
+            if event != EVENT_OBJECT_HIDE && !owner_out {
+                put(raw, docked.owner, at);
+            }
+        }
+        None if docked.park => park(raw),
         None => {
             // SAFETY: plain window calls on a handle the event named.
             unsafe {
@@ -947,6 +960,7 @@ pub struct Styles {
 pub fn dock(child: isize, parent: isize) -> Option<Styles> {
     let (raw, owner) = (child, parent);
     let (child, parent) = (hwnd(child), hwnd(parent));
+    let parked;
     // SAFETY: plain window calls on handles; a window gone in the meantime makes them fail,
     // which is handled.
     let styles = unsafe {
@@ -967,6 +981,7 @@ pub fn dock(child: isize, parent: isize) -> Option<Styles> {
         // Claude, ChatGPT and Zalo (Electron, their own title bars) always keep theirs: measured
         // on a window just made (after signing in), the test below could take one for framed.
         let electron = matches!(name.as_str(), "claude.exe" | "chatgpt.exe" | "zalo.exe");
+        parked = electron;
         let own_frame = electron
             || name != "brave.exe"
                 && GetWindowRect(child, &raw mut outer).is_ok()
@@ -1006,6 +1021,7 @@ pub fn dock(child: isize, parent: isize) -> Option<Styles> {
                 owner,
                 at: None,
                 styles,
+                park: parked,
             },
         )
     });
@@ -1050,14 +1066,16 @@ pub fn place(child: isize, x: i32, y: i32, width: i32, height: i32, shown: bool)
     let owner = DOCKED.with_borrow_mut(|d| {
         d.get_mut(&child).map(|v| {
             v.at = shown.then_some(at);
-            v.owner
+            (v.owner, v.park)
         })
     });
-    let Some(owner) = owner else {
+    let Some((owner, parked)) = owner else {
         return;
     };
     if shown {
         put(child, owner, at);
+    } else if parked {
+        park(child);
     } else {
         // SAFETY: plain window calls on a handle; a window gone makes them fail, ignored.
         unsafe {
@@ -1073,6 +1091,61 @@ pub fn place(child: isize, x: i32, y: i32, width: i32, height: i32, shown: bool)
                 );
             }
         }
+    }
+}
+
+/// SH: moves a shown docked window off every screen, to the right of them all, at the size it
+/// has: it stays shown, so its program goes on drawing, and comes back at once ([`put`]).
+/// A hidden one (still opening) is left hidden.
+fn park(child: isize) {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetSystemMetrics, SM_CXVIRTUALSCREEN, SM_XVIRTUALSCREEN,
+    };
+    let window = hwnd(child);
+    let mut now = RECT::default();
+    // SAFETY: plain queries and a move on a handle; a window gone makes them fail, ignored.
+    unsafe {
+        if !IsWindowVisible(window).as_bool() || GetWindowRect(window, &raw mut now).is_err() {
+            return;
+        }
+        let x = GetSystemMetrics(SM_XVIRTUALSCREEN) + GetSystemMetrics(SM_CXVIRTUALSCREEN) + 64;
+        if now.left >= x {
+            return;
+        }
+        let _ = SetWindowPos(
+            window,
+            None,
+            x,
+            now.top,
+            0,
+            0,
+            SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOSIZE,
+        );
+    }
+}
+
+/// SH: where the window is on the screen (`x, y, width, height`), unless it is off every
+/// screen ([`park`]ed), so a window given back never lands out of sight.
+fn on_screen(window: HWND) -> Option<(i32, i32, i32, i32)> {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetSystemMetrics, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN,
+        SM_YVIRTUALSCREEN,
+    };
+    let mut at = RECT::default();
+    // SAFETY: plain queries; a window gone makes the first fail.
+    unsafe {
+        GetWindowRect(window, &raw mut at).ok()?;
+        let (left, top) = (
+            GetSystemMetrics(SM_XVIRTUALSCREEN),
+            GetSystemMetrics(SM_YVIRTUALSCREEN),
+        );
+        let right = left + GetSystemMetrics(SM_CXVIRTUALSCREEN);
+        let bottom = top + GetSystemMetrics(SM_CYVIRTUALSCREEN);
+        let seen = at.right > left + 40
+            && at.left < right - 40
+            && at.bottom > top + 40
+            && at.top < bottom - 40;
+        seen.then_some((at.left, at.top, at.right - at.left, at.bottom - at.top))
     }
 }
 
@@ -1167,16 +1240,9 @@ fn raise_if_from_docked(window: HWND) {
 /// and a "No" leaves the window on the desktop instead of hidden.
 pub fn close_to_desktop(child: isize, styles: Styles) {
     let window = hwnd(child);
-    let mut at = RECT::default();
-    // SAFETY: a plain query on a handle; a window gone makes it fail.
-    let placed = unsafe { GetWindowRect(window, &raw mut at) }.is_ok();
     let pid = pid_of(window);
     CLOSING.with_borrow_mut(|c| c.push((pid, std::time::Instant::now())));
-    let size = if placed {
-        (at.left, at.top, at.right - at.left, at.bottom - at.top)
-    } else {
-        (120, 120, 1280, 860)
-    };
+    let size = on_screen(window).unwrap_or(GIVEN_BACK);
     undock(child, styles, size);
     // SAFETY: plain window calls; SH is in front, so it may hand the front to the window.
     unsafe {
