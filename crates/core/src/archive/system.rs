@@ -92,7 +92,11 @@ pub(super) fn extract(
         if let Some(api) = super::libarchive::api() {
             return super::libarchive::extract(api, kind, archive, places, opts);
         }
-        if let Some(seven) = super::sevenzip_cli::seven_zip() {
+        // SH: 7-Zip takes out a whole archive into a folder (RAR5 on Windows without the DLL);
+        // a pick of entries, or one file to look at, goes to tar.exe as before.
+        if let (super::Dest::Folder(dest, _), None) = (places.dest, places.wanted)
+            && let Some(seven) = super::sevenzip_cli::seven_zip()
+        {
             return super::sevenzip_cli::extract(&seven, kind, archive, dest, opts);
         }
         if let Some(tar) = super::bsdtar::tar_exe() {
