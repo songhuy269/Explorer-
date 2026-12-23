@@ -1697,7 +1697,7 @@ impl Shell for WinShell {
                 Some(fileops::DragOutcome::Copied | fileops::DragOutcome::Moved) => {
                     crate::shell::DragOutEnd::Dropped
                 }
-                None => crate::shell::DragOutEnd::Finished,
+                Some(fileops::DragOutcome::Again) | None => crate::shell::DragOutEnd::Finished,
             })
             .map_err(ShellError::from)
     }
