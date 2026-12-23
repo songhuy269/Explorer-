@@ -1,25 +1,29 @@
 //! The sidebar's menus (a folder's, a favorite's, a tab's, the window's, the back and
 //! forward history's): their rows, and the panel they are drawn in.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::sync::Arc;
 
-use arke_core::filetype::FileKind;
+use arke_core::archive_path::{in_archive, is_archive_root};
+use arke_remote::mtp::Access as DeviceAccess;
 use gpui::{
-    AnimationExt, AnyElement, App, ClickEvent, Context, KeyDownEvent, MouseDownEvent, Pixels,
-    Point, SharedString, Window, div, prelude::*, px, svg,
+    AnimationExt, AnyElement, App, ClickEvent, Context, KeyDownEvent, MouseDownEvent,
+    MouseMoveEvent, Pixels, Point, SharedString, Window, canvas, div, prelude::*, px, svg,
 };
 use rust_i18n::t;
 
+use super::submenu::{HoverWait, RowBounds, opens_submenu};
 use super::tree::place_default_name;
-use super::{SidebarAction, SidebarRow, row};
+use super::{SidebarAction, SidebarRow, folder_or_root, root_icon, row};
 use crate::a11y::A11yExt as _;
 use crate::assets::Icon;
 use crate::explorer::{
-    Cues, MenuConfirm, MenuDismiss, MenuDown, MenuEnd, MenuHome, MenuLeft, MenuRight, MenuUp,
-    access_key_text, access_text, assign_access, kind_icon,
+    Cues, MenuCommand, MenuConfirm, MenuDismiss, MenuDown, MenuEnd, MenuHome, MenuLeft, MenuRight,
+    MenuUp, access_key_text, access_text, assign_access, fixed_by_path, glyph_for, submenu_chevron,
 };
-use crate::settings::{FAVORITES_MAX, SettingsStore};
-use crate::shell::{Access, PlaceKind};
+use crate::settings::{FAVORITES_MAX, Settings, SettingsStore};
+use crate::shell::{Access, Place, PlaceKind};
 use crate::theme::{self, UiFont as _};
 use crate::workspace::{Tab, Workspace};
 
@@ -32,39 +36,101 @@ pub(in crate::workspace) enum MenuFor {
     /// A row of the tree under This PC or Network, or a drive or network card on Home; `depth` 0
     /// is the place itself.
     Tree { depth: usize },
+    /// A folder of the path bar, `depth` as in the tree. It has no Cut, Paste, Rename and Delete:
+    /// the list is in it, and it has no row to type a name in.
+    PathBar { depth: usize },
     /// A favorite in the sidebar: a tile, a row of a name too long for one, a pinned list row.
     Favorite,
     /// A favorite card on Home (Home shows the tiles only).
     HomeFavorite,
 }
 
-/// The icon on the left of a menu row, as the file list's menu has one on each of Arke's own
-/// rows. `None`: the row keeps the icon's room empty.
-const fn menu_glyph(action: &SidebarAction) -> Option<Icon> {
+/// The command of the file list's menus that does what a row of the window's does, for a folder,
+/// a drive or a file: the row is that one in the place's menu, with its icon, its switch in
+/// Settings › Context menu, its place in the order there, and Windows' own row for it left out.
+/// `None`: the window's own, which the list's menus don't have.
+pub(super) const fn list_command(action: &SidebarAction) -> Option<MenuCommand> {
+    use MenuCommand as C;
     use SidebarAction as A;
     Some(match action {
-        A::OpenInNewTab(_) | A::OpenRecycleInNewTab | A::SwitchToTab(_) | A::OpenApp(_) => {
-            Icon::TabOpen
-        }
+        A::OpenInNewTab(_) => C::OpenInNewTab,
+        A::OpenInNewWindow(_) => C::OpenInNewWindow,
+        A::OpenInSplit(_) => C::OpenInSplit,
+        A::TogglePin(_) | A::TogglePinFile(_) => C::TogglePin,
+        A::ToggleSearchNetwork(_) => C::ToggleSearchNetwork,
+        A::OpenTerminal(_) => C::OpenTerminal,
+        A::OpenInExplorer(_) => C::RevealInExplorer,
+        A::CutItem(_) => C::Cut,
+        A::CopyItem(_) => C::Copy,
+        A::PasteInto(_) => C::PasteInto,
+        A::RenameFolder(_) => C::Rename,
+        A::DeleteFolder { .. } => C::Delete,
+        A::CopyPath(_) => C::CopyPath,
+        A::Properties(..) => C::Properties,
+        A::MoreOptions(_) => C::MoreOptions,
+        A::OpenFile(_) => C::Open,
+        A::OpenAsFolder(_) => C::OpenAsFolder,
+        A::RevealFile(_) => C::OpenFileLocation,
+        _ => return None,
+    })
+}
+
+/// The entry of Settings › Context menu (`menu_layout::ENTRIES`) of a row only a place's menu has:
+/// each is moved and turned off on its own, as every row of the list's menus. A row that is
+/// either of two (add or remove, move to the list or to the tiles) is one entry, as in the list.
+/// `None`: a row of the window's own menus, which that page doesn't arrange.
+pub(super) const fn place_entry(action: &SidebarAction) -> Option<&'static str> {
+    use SidebarAction as A;
+    Some(match action {
+        A::MoveToList(_) | A::MoveToTiles(_) => "move_place",
+        A::RenamePlace(_) | A::RenameFavorite(_) => "rename_place",
+        A::HidePlace(_) => "hide_place",
+        A::DisconnectDrive(_) => "disconnect",
+        A::EjectDrive(_) => "eject",
+        A::FormatDrive(_) => "format",
+        A::DiskCleanup(_) => "cleanup",
+        A::ForgetShare(_) | A::ForgetRemote(_) => "forget",
+        A::RequireSecure(_) => "secure",
+        A::RemoveRecent(_) => "remove_recent",
+        _ => return None,
+    })
+}
+
+/// The folder, drive or file a menu is of, and whether it is a folder: the one its "Copy path"
+/// copies, which the menu of every place has and no other menu. `None`: one of the window's small
+/// menus.
+pub(super) fn menu_place(items: &[SidebarRow]) -> Option<(PathBuf, bool)> {
+    let path = items.iter().find_map(|(_, action)| match action {
+        SidebarAction::CopyPath(path) => Some(path.clone()),
+        _ => None,
+    })?;
+    let file = |(_, action): &SidebarRow| matches!(action, SidebarAction::OpenFile(_));
+    Some((path, !items.iter().any(file)))
+}
+
+/// The icon on the left of a menu row, as the file list's menu has one on each of Arke's own
+/// rows. `None`: the row keeps the icon's room empty.
+pub(super) const fn menu_glyph(action: &SidebarAction) -> Option<Icon> {
+    use SidebarAction as A;
+    if let Some(command) = list_command(action) {
+        return glyph_for(command);
+    }
+    Some(match action {
+        A::OpenRecycleInNewTab | A::SwitchToTab(_) | A::OpenApp(_) => Icon::TabOpen,
         A::OpenAdminPowerShell => Icon::Terminal,
-        A::TogglePin(_) | A::SetRecyclePinned(_) | A::TogglePinTab(_) => Icon::Pin,
+        A::Unsplit(_) | A::SplitWithActive(_) => Icon::Split,
+        A::TogglePinTab(_) => Icon::Pin,
         A::MoveToList(_) => Icon::ViewList,
         A::MoveToTiles(_) => Icon::ViewGrid,
+        A::HidePlace(_) | A::HideHomePart(_) => Icon::EyeOff,
         A::RenamePlace(_) | A::RenameFavorite(_) | A::RenameTab(_) => Icon::Rename,
-        A::OpenTerminal(_) => Icon::Terminal,
-        A::OpenInExplorer(_) => Icon::Explorer,
-        A::CopyPath(_) => Icon::CopyPath,
-        A::Properties(..) => Icon::Info,
-        A::OpenFile(_) => Icon::Open,
-        A::RevealFile(_) | A::ShelfReveal(_) | A::HistoryJump { .. } | A::TimelineStep { .. } => {
-            Icon::Folder
-        }
+        A::ShelfToHere { is_move: false } => Icon::Copy,
+        A::ShelfReveal(_) | A::HistoryJump { .. } | A::TimelineStep { .. } => Icon::Folder,
         A::EjectDrive(_) => Icon::ArrowUp,
         A::FormatDrive(_) => Icon::Drive,
         A::DiskCleanup(_) | A::EmptyRecycleBin => Icon::Trash,
         A::DisconnectDrive(_) => Icon::Power,
         A::MapDrive => Icon::NetDrive,
-        A::ToggleSearchNetwork(_) => Icon::Search,
         A::RequireSecure(_) => Icon::Globe,
         A::ForgetShare(_)
         | A::ForgetRemote(_)
@@ -79,20 +145,38 @@ const fn menu_glyph(action: &SidebarAction) -> Option<Icon> {
         A::OpenCommandPalette => Icon::Bolt,
         A::TabsToSide => Icon::TabsSide,
         A::ReopenClosedTab | A::RestoreAllRecycled => Icon::Restore,
-        A::Unsplit(_) | A::SplitWithActive(_) => Icon::Split,
-        A::ShelfToHere { is_move: false } => Icon::Copy,
         A::ShelfToHere { is_move: true } => Icon::Cut,
         A::WindowMinimize => Icon::WinMin,
         A::WindowMaximize => Icon::WinMax,
         A::WindowRestore => Icon::WinRestore,
         A::WindowClose => Icon::WinClose,
-        A::OpenSettings => Icon::Settings,
+        A::OpenSettings | A::HomeSettings => Icon::Settings,
         A::SetSidebarPeek(_) => Icon::Sidebar,
-        A::ToggleFollow(true) => Icon::Check,
+        A::ToggleFollow(true) | A::FavoritesAsList(true) => Icon::Check,
         A::Layout(action) => return action.glyph(),
-        // The saved workspaces under "Save tabs as workspace…" are a list of names, set in under
-        // its icon.
-        A::ToggleFollow(false)
+        // The file list's commands have theirs above. The saved workspaces under "Save tabs as
+        // workspace…" are a list of names, set in under its icon.
+        A::OpenInNewTab(_)
+        | A::OpenInNewWindow(_)
+        | A::OpenInSplit(_)
+        | A::TogglePin(_)
+        | A::TogglePinFile(_)
+        | A::ToggleSearchNetwork(_)
+        | A::OpenTerminal(_)
+        | A::OpenInExplorer(_)
+        | A::CutItem(_)
+        | A::CopyItem(_)
+        | A::PasteInto(_)
+        | A::RenameFolder(_)
+        | A::DeleteFolder { .. }
+        | A::CopyPath(_)
+        | A::Properties(..)
+        | A::MoreOptions(_)
+        | A::OpenFile(_)
+        | A::OpenAsFolder(_)
+        | A::RevealFile(_)
+        | A::ToggleFollow(false)
+        | A::FavoritesAsList(false)
         | A::CloseOtherTabs(_)
         | A::CloseAllTabs
         | A::CloseTabsAfter(_)
@@ -112,7 +196,10 @@ fn access_name(label: &str, action: &SidebarAction) -> Option<&'static str> {
         A::OpenApp(_) | A::OpenAdminPowerShell | A::SplitWithActive(_) => return None,
         // "Add" and "Remove" are one row with two texts, and each has its own letter.
         A::TogglePin(_) if label != t!("sidebar.remove_favorite") => "fav_add",
-        A::TogglePin(_) | A::SetRecyclePinned(false) => "fav_remove",
+        A::TogglePin(_) => "fav_remove",
+        // Clear of a file's own rows, as in the list.
+        A::TogglePinFile(_) if label != t!("sidebar.remove_favorite") => "fav_file_add",
+        A::TogglePinFile(_) => "fav_file_remove",
         A::EmptyRecycleBin => "empty_bin",
         A::RestoreAllRecycled => "restore_all",
         A::MoveToList(_) => "move_list",
@@ -128,6 +215,7 @@ fn access_name(label: &str, action: &SidebarAction) -> Option<&'static str> {
         A::OpenTerminal(_) => "terminal",
         A::OpenInExplorer(_) => "open_explorer",
         A::CopyPath(_) => "copy_path",
+        A::CopyItem(_) => "copy_item",
         A::Properties(..) => "props",
         A::OpenFile(_) => "open",
         A::RevealFile(_) => "file_location",
@@ -148,10 +236,22 @@ fn access_name(label: &str, action: &SidebarAction) -> Option<&'static str> {
         A::WindowRestore => "win_restore",
         A::WindowClose => "win_close",
         A::OpenSettings => "settings",
-        A::MapDrive
+        A::OpenInNewWindow(_) => "new_window",
+        A::OpenInSplit(_) => "open_split",
+        A::MoreOptions(_) => "more",
+        A::HidePlace(_) => "hide_place",
+        // The icon buttons have the list's own letters (`explorer/menu/side.rs`), and Paste has
+        // none, as in the menu of a folder in the list. Nor has "Open as a folder".
+        A::OpenAsFolder(_)
+        | A::CutItem(_)
+        | A::RenameFolder(_)
+        | A::DeleteFolder { .. }
+        | A::PasteInto(_)
+        | A::MapDrive
         | A::RemoveRecent(_)
         | A::SetSidebarPeek(_)
         | A::ToggleFollow(_)
+        | A::FavoritesAsList(_)
         | A::ShelfToHere { .. }
         | A::ShelfClear
         | A::ShelfRemove(_)
@@ -165,13 +265,14 @@ fn access_name(label: &str, action: &SidebarAction) -> Option<&'static str> {
         | A::MoreWorkspaces
         | A::OpenCommandPalette
         | A::TabsToSide
-        | A::Layout(_)
-        | A::SetRecyclePinned(true) => return None,
+        | A::HideHomePart(_)
+        | A::HomeSettings
+        | A::Layout(_) => return None,
     })
 }
 
 /// The access keys of a menu's rows, one key to one row (`assign_access`).
-fn menu_access(items: &[SidebarRow]) -> Vec<Option<Access>> {
+pub(super) fn menu_access(items: &[SidebarRow]) -> Vec<Option<Access>> {
     let rows: Vec<(Option<&'static str>, &str)> = items
         .iter()
         .map(|(label, action)| (access_name(label, action), &**label))
@@ -180,7 +281,7 @@ fn menu_access(items: &[SidebarRow]) -> Vec<Option<Access>> {
 }
 
 /// A line goes above row `ix`: it starts another group than the row above.
-fn line_before(items: &[SidebarRow], ix: usize) -> bool {
+pub(super) fn line_before(items: &[SidebarRow], ix: usize) -> bool {
     ix.checked_sub(1)
         .and_then(|above| items.get(above))
         .zip(items.get(ix))
@@ -193,18 +294,23 @@ const fn menu_group(action: &SidebarAction) -> u8 {
     use SidebarAction as A;
     match action {
         A::OpenInNewTab(_)
+        | A::OpenInNewWindow(_)
+        | A::OpenInSplit(_)
         | A::OpenRecycleInNewTab
         | A::OpenApp(_)
         | A::OpenAdminPowerShell
         | A::OpenFile(_)
+        | A::OpenAsFolder(_)
         | A::RevealFile(_)
         | A::ShelfReveal(_) => 0,
         A::TogglePin(_)
-        | A::SetRecyclePinned(_)
+        | A::TogglePinFile(_)
         | A::MoveToList(_)
         | A::MoveToTiles(_)
         | A::RenamePlace(_)
-        | A::RenameFavorite(_) => 1,
+        | A::RenameFavorite(_)
+        | A::HidePlace(_)
+        | A::HideHomePart(_) => 1,
         // The Recycle Bin row's own commands, a group of their own between opening and the
         // favorites' rows; a recent file's own row, after its properties (in another menu).
         A::EmptyRecycleBin | A::RestoreAllRecycled | A::RemoveRecent(_) => 13,
@@ -217,7 +323,16 @@ const fn menu_group(action: &SidebarAction) -> u8 {
         | A::ForgetRemote(_)
         | A::RequireSecure(_)
         | A::MapDrive => 2,
-        A::OpenTerminal(_) | A::OpenInExplorer(_) | A::CopyPath(_) | A::Properties(..) => 3,
+        A::OpenTerminal(_)
+        | A::OpenInExplorer(_)
+        | A::CutItem(_)
+        | A::CopyItem(_)
+        | A::PasteInto(_)
+        | A::RenameFolder(_)
+        | A::DeleteFolder { .. }
+        | A::CopyPath(_)
+        | A::Properties(..)
+        | A::MoreOptions(_) => 3,
         A::TogglePinTab(_) | A::RenameTab(_) | A::DuplicateTab(_) => 4,
         A::CloseTab(_)
         | A::CloseOtherTabs(_)
@@ -227,12 +342,13 @@ const fn menu_group(action: &SidebarAction) -> u8 {
         | A::ReopenClosedTab => 5,
         A::Unsplit(_) | A::CloseSide(_) | A::SplitWithActive(_) => 6,
         A::WindowMinimize | A::WindowMaximize | A::WindowRestore | A::WindowClose => 7,
-        A::OpenSettings => 8,
+        A::OpenSettings | A::HomeSettings => 8,
         A::ShelfToHere { .. } => 9,
         A::ShelfClear | A::ShelfRemove(_) => 10,
         A::HistoryJump { .. } | A::TimelineStep { .. } => 11,
         A::SetSidebarPeek(_) => 12,
         A::ToggleFollow(_) => 14,
+        A::FavoritesAsList(_) => 15,
         // The "All tabs" list: the tabs, then what the title row had no room for.
         A::SwitchToTab(_) => 16,
         A::NewTab | A::OpenWorkspaces => 17,
@@ -244,6 +360,14 @@ const fn menu_group(action: &SidebarAction) -> u8 {
     }
 }
 
+/// Whether a row shows a check: a setting the row turns off, which is on.
+pub(super) const fn menu_checked(action: &SidebarAction) -> bool {
+    matches!(
+        action,
+        SidebarAction::ToggleFollow(true) | SidebarAction::FavoritesAsList(true)
+    )
+}
+
 /// Whether `path` is the drive Windows runs from (`%SystemDrive%`).
 fn is_system_drive(path: &Path) -> bool {
     std::env::var("SystemDrive").is_ok_and(|d| {
@@ -253,47 +377,181 @@ fn is_system_drive(path: &Path) -> bool {
     })
 }
 
-/// The menu of a recent file on Home. "Open file location" goes to it in Arke, as the same row
-/// does for a shortcut in the file list (File Explorer's rows say "Windows File Explorer").
-pub(in crate::workspace) fn file_menu(path: &Path) -> Vec<SidebarRow> {
+/// Whether files can go into `path`, for Paste in its menu: any folder, drive or share, also one
+/// that can't be deleted ([`is_plain_folder`]). Not a server, which only lists its shares, a
+/// phone's top, which holds only its storages (what a device takes in a storage, it says: see
+/// `can_paste_into`), a disc (`is_optical` says of a drive's root, without asking the disk), a
+/// drive's Recycle Bin or a folder in an archive that can't be changed.
+fn takes_files(path: &Path, places: &[Place], is_optical: impl Fn(&Path) -> bool) -> bool {
+    if in_archive(path) {
+        return fixed_by_path(path).is_none();
+    }
+    let phone = arke_core::remote::RemoteUrl::from_path(path)
+        .is_some_and(|u| u.scheme.is_mtp() && u.is_root());
+    let disc = || {
+        places.iter().any(|p| {
+            matches!(p.kind, PlaceKind::Drive { remote: false, .. })
+                && path.starts_with(&p.path)
+                && is_optical(&p.path)
+        })
+    };
+    arke_core::net::bare_server(path).is_none() && !phone && !in_recycle_bin(path) && !disc()
+}
+
+/// Whether `path` is a drive's Recycle Bin or in it.
+fn in_recycle_bin(path: &Path) -> bool {
+    (path.components()).any(|c| c.as_os_str().eq_ignore_ascii_case("$Recycle.Bin"))
+}
+
+/// Whether the folder `path` of the sidebar's tree can be cut, renamed and deleted from its menu.
+/// Not a drive, a server or a share of one, a place the sidebar or Windows keeps (the user's own
+/// folders such as Documents, a cloud folder, a saved location), a phone's storage, or a folder
+/// on a phone that said it doesn't let its folders be renamed or deleted (`device`, what it
+/// allows there; #737), an archive or what is in one that can't be changed, nor what is in a
+/// drive's Recycle Bin, which has its page.
+fn is_plain_folder(
+    path: &Path,
+    places: &[Place],
+    settings: &Settings,
+    shares: &[PathBuf],
+    device: Option<DeviceAccess>,
+) -> bool {
+    use arke_core::path::key;
+    // A drive's root and a share have no parent.
+    if path.parent().is_none() || arke_core::net::bare_server(path).is_some() {
+        return false;
+    }
+    let changes = |url: &arke_core::remote::RemoteUrl| {
+        let in_storage = arke_remote::mtp::segments(&url.path).len() > 1;
+        in_storage && device.is_none_or(|device| device.rename && device.delete)
+    };
+    if arke_core::remote::RemoteUrl::from_path(path)
+        .is_some_and(|url| url.is_root() || (url.scheme.is_mtp() && !changes(&url)))
+    {
+        return false;
+    }
+    let fixed = || is_archive_root(path) || fixed_by_path(path).is_some();
+    if (in_archive(path) && fixed()) || in_recycle_bin(path) {
+        return false;
+    }
+    let mine = key(path);
+    let is_it = |place: &PathBuf| key(place) == mine;
+    !(places.iter().any(|p| is_it(&p.path))
+        || shares.iter().any(is_it)
+        || settings.remote_places.iter().any(|p| is_it(&p.url)))
+}
+
+/// Whether the favorite `path` is the location the pane failed to open (its error page says
+/// "not found" and the like). That is known from the pane's own background listing, so nothing
+/// here touches the disk; a favorite not opened since it broke keeps its whole menu.
+fn folder_is_gone(path: &Path, failed: Option<&crate::explorer::FailedNav>) -> bool {
+    failed.is_some_and(|failed| arke_core::path::same(&failed.path, path))
+}
+
+/// The rows of a favorite's menu that still make sense with its folder gone: taking it off the
+/// favorites, where it sits, its name, and copying its path.
+const fn works_without_folder(action: &SidebarAction) -> bool {
+    matches!(
+        action,
+        SidebarAction::TogglePin(_)
+            | SidebarAction::MoveToList(_)
+            | SidebarAction::MoveToTiles(_)
+            | SidebarAction::RenameFavorite(_)
+            | SidebarAction::CopyPath(_)
+    )
+}
+
+/// The menu of a file outside the file list: a recent file on Home, or (`favorite`) a favorite
+/// that is a file (#348), each with a row only it has. "Open file location" goes to the file in
+/// Arke, as the same row does for a shortcut in the file list (File Explorer's rows say "Windows
+/// File Explorer").
+pub(in crate::workspace) fn file_menu(
+    path: &Path,
+    favorite: bool,
+    settings: &Settings,
+) -> Vec<SidebarRow> {
     let path = path.to_path_buf();
-    vec![
-        row(t!("menu.open"), SidebarAction::OpenFile(path.clone())),
+    let mut items = vec![row(t!("menu.open"), SidebarAction::OpenFile(path.clone()))];
+    if let Some(folder) = crate::explorer::enter::as_folder(&path) {
+        items.push(row(
+            t!("menu.open_as_folder"),
+            SidebarAction::OpenAsFolder(folder),
+        ));
+    }
+    items.extend([
         row(
             t!("menu.open_file_location"),
             SidebarAction::RevealFile(path.clone()),
         ),
+        row(
+            if settings.is_favorite_file(&path) {
+                t!("sidebar.remove_favorite")
+            } else {
+                t!("sidebar.add_favorite")
+            },
+            SidebarAction::TogglePinFile(path.clone()),
+        ),
+    ]);
+    if favorite {
+        items.push(row(
+            t!("menu.rename"),
+            SidebarAction::RenameFavorite(path.clone()),
+        ));
+    }
+    items.extend([
+        row(t!("menu.copy"), SidebarAction::CopyItem(path.clone())),
         row(t!("menu.copy_path"), SidebarAction::CopyPath(path.clone())),
         row(
             t!("menu.properties"),
             SidebarAction::Properties(path.clone(), false),
         ),
-        row(t!("menu.remove_recent"), SidebarAction::RemoveRecent(path)),
-    ]
+        row(
+            t!("menu.more_options"),
+            SidebarAction::MoreOptions(path.clone()),
+        ),
+    ]);
+    if !favorite {
+        items.push(row(
+            t!("menu.remove_recent"),
+            SidebarAction::RemoveRecent(path),
+        ));
+    }
+    items
 }
 
 pub(in crate::workspace) struct SidebarMenu {
-    position: Point<Pixels>,
-    items: Vec<(SharedString, SidebarAction)>,
+    /// Where it was opened.
+    pub(super) position: Point<Pixels>,
+    pub(super) items: Vec<(SharedString, SidebarAction)>,
     /// The tabs when it opened: rows name tabs by index, so a tab opened or closed meanwhile
     /// would make them act on the wrong one; the menu closes instead.
     tabs: Vec<u64>,
     /// The window it is drawn in (`popup.rs`).
-    popup: crate::popup::Single,
+    pub(super) popup: crate::popup::Single,
+    /// Where its rows that open a submenu were drawn.
+    pub(super) rows: RowBounds,
     /// The keys while it is open: its element in the window takes the keyboard when it is first
     /// drawn, so the arrow keys, Enter and Esc work and a screen reader is in the menu (#795).
-    focus: gpui::FocusHandle,
+    pub(super) focus: gpui::FocusHandle,
     /// Whether it has taken the keyboard yet.
     has_keys: bool,
     /// The row the arrow keys are on.
-    highlighted: Option<usize>,
-    /// While a list opened from a row ("Show hidden items ›") is shown in its place: the rows it
-    /// came from and that row, which Left and its first row go back to.
-    parent: Option<(Vec<SidebarRow>, usize)>,
+    pub(super) highlighted: Option<usize>,
     /// The letter that picks each row (#795), and whether the underlines are drawn.
     access: Vec<Option<Access>>,
-    cues: Cues,
+    pub(super) cues: Cues,
+    /// While the pointer rests on a row: the short wait before a submenu opens or closes.
+    pub(super) hover_wait: Option<HoverWait>,
+    /// Where the menu opened on the screen (physical pixels), and whether the pointer has left that
+    /// spot: Windows tells a window that opens under a resting pointer that it moved, which must
+    /// not open a submenu by itself (as for the file list's menu, #601).
+    at: (i32, i32),
+    pointer_moved: bool,
 }
+
+/// How far (physical pixels) the pointer may drift from where a menu opened and still count as
+/// resting there.
+const SPAWN_SLACK: i32 = 2;
 
 /// The second, dimmer text of a menu row: the folder a history entry is in.
 fn menu_detail(action: &SidebarAction) -> Option<SharedString> {
@@ -301,7 +559,7 @@ fn menu_detail(action: &SidebarAction) -> Option<SharedString> {
         SidebarAction::HistoryJump { loc, .. } | SidebarAction::TimelineStep { loc, .. } => loc
             .as_folder()
             .and_then(arke_core::path::parent)
-            .map(|p| p.display().to_string().into()),
+            .map(|p| arke_core::path::shown_text(&p).into()),
         // How many tabs a saved workspace opens, as its row in the Workspaces panel says.
         SidebarAction::OpenWorkspace { tabs, .. } => {
             Some(tn!("workspaces.tabs", *tabs).into_owned().into())
@@ -335,17 +593,43 @@ impl Workspace {
         let view = self.active_view().read(cx);
         let places = &view.places;
         let settings = &store.read(cx).settings;
+        // The Network list (the session's), copied once as the menu opens.
+        let shares = store.read(cx).state.get().net_places.clone();
         let favorite = matches!(at, MenuFor::Favorite | MenuFor::HomeFavorite);
+        if favorite && settings.is_favorite_file(path) {
+            return file_menu(path, true, settings);
+        }
         // The place itself (a drive, a network place, a favorite), not a folder in its tree.
-        let top = !matches!(at, MenuFor::Tree { depth } if depth > 0);
+        let depth = match at {
+            MenuFor::Tree { depth } | MenuFor::PathBar { depth } => depth,
+            MenuFor::Favorite | MenuFor::HomeFavorite => 0,
+        };
+        let top = depth == 0;
+        // A folder of the tree is there itself; a favorite is only a link to its folder.
+        let device = crate::remote_shell::device_allows(&view.services.remotes, path);
+        let own = matches!(at, MenuFor::Tree { .. })
+            && !top
+            && is_plain_folder(path, places, settings, &shares, device);
         let mut items = vec![row(
             t!("sidebar.open_in_new_tab"),
             SidebarAction::OpenInNewTab(place.clone()),
         )];
+        // Windows and split panes show folders. A SFTP or WebDAV location is one too, as for
+        // "Open in new tab".
+        items.push(row(
+            t!("menu.open_new_window"),
+            SidebarAction::OpenInNewWindow(place.clone()),
+        ));
+        items.push(row(
+            t!("menu.open_in_split"),
+            SidebarAction::OpenInSplit(place.clone()),
+        ));
 
         // Favorites. "Add" and "Remove" take the same row, so it stays put either way.
         items.push(row(
-            if settings.is_pinned(path, places) {
+            // A favorite's own menu always offers to remove it, whatever the folder it points at
+            // is doing (gone, slow, unreadable).
+            if favorite || settings.is_pinned(path, places) {
                 t!("sidebar.remove_favorite")
             } else {
                 t!("sidebar.add_favorite")
@@ -364,7 +648,13 @@ impl Workspace {
                 },
                 SidebarAction::MoveToList(place.clone()),
             ));
-        } else if in_list && top && settings.tiles(places).len() < FAVORITES_MAX {
+        // Not from Home's card of one in the list: the others' cards would go, as the list would
+        // no longer be all there is.
+        } else if in_list
+            && top
+            && at != MenuFor::HomeFavorite
+            && settings.tiles(places).len() < FAVORITES_MAX
+        {
             items.push(row(
                 t!("sidebar.move_to_tiles"),
                 SidebarAction::MoveToTiles(place.clone()),
@@ -376,10 +666,18 @@ impl Workspace {
                 t!("menu.rename"),
                 SidebarAction::RenameFavorite(place.clone()),
             ));
-        } else if top && place_default_name(settings, places, path).is_some() {
+        } else if top && place_default_name(settings, &shares, places, path).is_some() {
             items.push(row(
                 t!("menu.rename"),
                 SidebarAction::RenamePlace(place.clone()),
+            ));
+        }
+        // A drive or a folder of This PC on its own off the sidebar (#670); Home and the path
+        // bar still list it.
+        if top && !favorite && places.iter().any(|p| p.path == path) {
+            items.push(row(
+                t!("sidebar.hide_place"),
+                SidebarAction::HidePlace(place.clone()),
             ));
         }
 
@@ -388,7 +686,7 @@ impl Workspace {
             let kind = places.iter().find(|p| p.path == path).map(|p| p.kind);
             let mapped = matches!(kind, Some(PlaceKind::Drive { remote: true, .. }));
             let drive = matches!(kind, Some(PlaceKind::Drive { remote: false, .. }));
-            let net_place = settings.net_places.iter().any(|p| p == path);
+            let net_place = shares.iter().any(|p| p == path);
             if mapped {
                 items.push(row(
                     t!("sidebar.disconnect_drive"),
@@ -416,7 +714,7 @@ impl Workspace {
             }
             if mapped || net_place {
                 items.push(row(
-                    if crate::global_search::is_searched(settings, path) {
+                    if crate::global_search::is_searched(settings, &shares, path) {
                         t!("sidebar.unsearch_network")
                     } else {
                         t!("sidebar.search_network")
@@ -446,9 +744,10 @@ impl Workspace {
             }
         }
 
-        // What the file list's menu has for a folder. An SFTP or WebDAV location is no folder
-        // Windows can open; a bare `\\server` only lists its shares (no Terminal or Properties).
-        let remote = arke_core::remote::is_remote(path);
+        // What the file list's menu has for a folder. An SFTP or WebDAV location or one in an
+        // archive is no folder Windows can open; a bare `\\server` only lists its shares (no
+        // Terminal or Properties).
+        let remote = arke_core::site::off_disk(path);
         let server = arke_core::net::bare_server(path).is_some();
         if !remote && !server {
             items.push(row(
@@ -458,19 +757,76 @@ impl Workspace {
         }
         if !remote {
             items.push(row(
-                t!("menu.open_in_explorer"),
+                crate::explorer::open_in_file_manager_label(),
                 SidebarAction::OpenInExplorer(place.clone()),
             ));
+        }
+        // Into the place itself (for a favorite, the folder it points at), while the clipboard has
+        // something to paste (a format check only).
+        let pastes = !matches!(at, MenuFor::PathBar { .. })
+            && view.can_paste_into(path)
+            && takes_files(path, places, |root| view.services.shell.is_optical(root));
+        if pastes {
+            items.push(row(
+                t!("menu.paste"),
+                SidebarAction::PasteInto(place.clone()),
+            ));
+        }
+        // The folder itself, to paste a copy of it (D#774). Not a whole drive or share, which
+        // File Explorer doesn't offer to copy either, nor a server, which has no folder to copy.
+        if !own && !remote && !server && path.parent().is_some() {
+            items.push(row(t!("menu.copy"), SidebarAction::CopyItem(place.clone())));
         }
         items.push(row(
             t!("menu.copy_path"),
             SidebarAction::CopyPath(place.clone()),
         ));
-        if !remote && !server {
+        // An archive says itself what is in it.
+        if (!remote && !server) || in_archive(path) {
             items.push(row(
                 t!("menu.properties"),
-                SidebarAction::Properties(place, true),
+                SidebarAction::Properties(place.clone(), true),
             ));
+        }
+        // The Windows menu, after the rows above, as the file list's menu ends with it (#1056):
+        // for a drive or a folder of This PC (the user's folder, a cloud folder), and for a folder
+        // of the tree or a favorite, so it isn't needed to open the parent folder first. Not for
+        // places Windows has no menu for (remote, a bare server) or a share at the top.
+        let local_place = places.iter().any(|p| {
+            p.path == path
+                && matches!(
+                    p.kind,
+                    PlaceKind::Drive { .. } | PlaceKind::Folder(_) | PlaceKind::Cloud
+                )
+        });
+        if !remote && !server && (local_place || !top || favorite) {
+            items.push(row(
+                t!("menu.more_options"),
+                SidebarAction::MoreOptions(place.clone()),
+            ));
+        }
+        // The row of icon buttons the list's menu has: last, as there.
+        if own {
+            items.extend([
+                row(t!("menu.cut"), SidebarAction::CutItem(place.clone())),
+                row(t!("menu.copy"), SidebarAction::CopyItem(place.clone())),
+                row(
+                    t!("menu.rename"),
+                    SidebarAction::RenameFolder(place.clone()),
+                ),
+                row(
+                    t!("menu.delete"),
+                    SidebarAction::DeleteFolder {
+                        path: place,
+                        forever: false,
+                    },
+                ),
+            ]);
+        }
+        // A favorite whose folder is gone (renamed or deleted elsewhere) keeps the rows that don't
+        // need the folder, so it can still be taken off the list.
+        if favorite && folder_is_gone(path, view.failed.as_ref()) {
+            items.retain(|(_, action)| works_without_folder(action));
         }
         items
     }
@@ -508,6 +864,8 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let tabs = self.tab_ids();
+        // The menu of a place open before this one is gone: its rows are not this one's.
+        self.place_menu = None;
         // As a Windows menu: the underlines come with the first key, unless it is set to show
         // them always or the menu was opened from the keyboard (`show_menu_cues`).
         let mut cues = Cues::default();
@@ -521,69 +879,38 @@ impl Workspace {
             items,
             tabs,
             popup: crate::popup::Single::new(),
+            rows: RowBounds::default(),
             focus: cx.focus_handle(),
             has_keys: false,
             highlighted: None,
-            parent: None,
+            hover_wait: None,
+            at: (i32::MIN, i32::MIN),
+            pointer_moved: false,
         });
         cx.stop_propagation();
         cx.notify();
     }
 
-    /// "Show hidden items ›" (`action`): the open menu lists the area's hidden items in its place,
-    /// under a first row that goes back; that row (or Left) brings the menu it came from back, on
-    /// the row that opened the list. The keyboard stays in the menu, on the first item when it
-    /// was used to get here.
-    pub(in crate::workspace) fn open_menu_level(
+    /// The pointer moved over row `ix` of the open menu: its submenu opens after a short wait
+    /// (`hover_sub_menu`). Only a real move counts, so a menu that opens with the pointer resting
+    /// on that row doesn't open it by itself.
+    pub(in crate::workspace) fn hover_menu_row(
         &mut self,
-        action: &super::super::arrange::LayoutAction,
+        ix: usize,
+        screen: (i32, i32),
+        window: &Window,
         cx: &mut Context<Self>,
     ) {
-        use super::super::arrange::LayoutAction;
-        let hidden = match action {
-            LayoutAction::Hidden(area) => SettingsStore::try_global(cx)
-                .map_or_else(Vec::new, |s| {
-                    crate::layout::hidden_items(*area, &s.read(cx).settings)
-                }),
-            _ => Vec::new(),
-        };
         let Some(menu) = self.menu.as_mut() else {
             return;
         };
-        let keyed = menu.highlighted.is_some();
-        match action {
-            LayoutAction::Hidden(_) => {
-                let from = menu.highlighted.or_else(|| {
-                    menu.items
-                        .iter()
-                        .position(|(_, a)| matches!(a, SidebarAction::Layout(l) if l.opens_list()))
-                });
-                let mut rows: Vec<SidebarRow> = vec![row(
-                    t!("layout.show_hidden"),
-                    SidebarAction::Layout(LayoutAction::Back),
-                )];
-                rows.extend(
-                    hidden.into_iter().map(|item| {
-                        row(item.name(), SidebarAction::Layout(LayoutAction::Show(item)))
-                    }),
-                );
-                let parent = std::mem::replace(&mut menu.items, rows);
-                menu.parent = Some((parent, from.unwrap_or(0)));
-                // On the first item, or on the way back when nothing is hidden any more.
-                let first = usize::from(menu.items.len() > 1);
-                menu.highlighted = keyed.then_some(first);
-            }
-            LayoutAction::Back => {
-                let Some((items, at)) = menu.parent.take() else {
-                    return;
-                };
-                menu.items = items;
-                menu.highlighted = keyed.then_some(at);
-            }
-            _ => return,
+        if !menu.pointer_moved {
+            menu.pointer_moved = (screen.0 - menu.at.0).abs() > SPAWN_SLACK
+                || (screen.1 - menu.at.1).abs() > SPAWN_SLACK;
         }
-        menu.access = menu_access(&menu.items);
-        cx.notify();
+        if menu.pointer_moved {
+            self.hover_sub_menu(ix, window, cx);
+        }
     }
 
     /// The open menu was opened from the keyboard: its access keys are underlined from the start.
@@ -625,12 +952,7 @@ impl Workspace {
     #[cfg(test)]
     pub(crate) fn menu_checks(&self) -> Option<Vec<bool>> {
         let menu = self.menu.as_ref()?;
-        Some(
-            menu.items
-                .iter()
-                .map(|(_, a)| matches!(a, SidebarAction::ToggleFollow(true)))
-                .collect(),
-        )
+        Some(menu.items.iter().map(|(_, a)| menu_checked(a)).collect())
     }
 
     /// The window the open menu is drawn in.
@@ -653,12 +975,6 @@ impl Workspace {
                 self.menu = None;
             }
         }
-    }
-
-    /// The row of the open menu the arrow keys are on.
-    #[cfg(test)]
-    pub(crate) fn menu_highlighted(&self) -> Option<usize> {
-        self.menu.as_ref()?.highlighted
     }
 
     /// The open menu takes the keyboard the first time it is drawn, wherever it was opened from
@@ -691,11 +1007,27 @@ impl Workspace {
         }
     }
 
-    /// Whether the open menu has the keyboard.
-    pub(in crate::workspace) fn menu_has_keys(&self, window: &Window) -> bool {
+    /// What has the keyboard, for the menu of a place or the layout editor to give it back to once
+    /// it closes: what one of the window's small menus would have, while that is still open or
+    /// just closed.
+    pub(in crate::workspace) fn keys_before_menu(
+        &mut self,
+        window: &Window,
+        cx: &App,
+    ) -> Option<gpui::FocusHandle> {
+        let now = window.focused(cx);
+        match self.menu_return.take() {
+            Some((back, menu)) if now.as_ref().is_none_or(|now| *now == menu) => Some(back),
+            _ => now,
+        }
+    }
+
+    /// Whether the open menu, or its submenu, has the keyboard.
+    pub(in crate::workspace) fn menu_has_keys(&self, window: &Window, cx: &App) -> bool {
         self.menu
             .as_ref()
             .is_some_and(|m| m.has_keys && m.focus.is_focused(window))
+            || self.sub_menu_has_keys(window, cx)
     }
 
     /// Up and Down: the row before or after, round the ends, as in a Windows menu.
@@ -731,15 +1063,17 @@ impl Workspace {
     /// Enter: runs the highlighted row, as its click does (nothing when it can't run now).
     fn sidebar_menu_confirm(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.drop_stale_menu();
-        let Some((_, action)) = self
+        let Some((ix, action)) = self
             .menu
             .as_ref()
-            .and_then(|m| m.highlighted.and_then(|ix| m.items.get(ix)))
+            .and_then(|m| m.highlighted.and_then(|ix| Some((ix, m.items.get(ix)?))))
+            .map(|(ix, (_, action))| (ix, action.clone()))
         else {
             return;
         };
-        let action = action.clone();
-        if self.menu_row_enabled(&action) {
+        if opens_submenu(&action) {
+            self.open_sub_menu(ix, true, window, cx);
+        } else if self.menu_row_enabled(&action) {
             self.run_sidebar_action(action, window, cx);
         }
         cx.notify();
@@ -802,7 +1136,7 @@ impl Workspace {
             .iter()
             .enumerate()
             .map(|(ix, (label, action))| {
-                let checked = matches!(action, SidebarAction::ToggleFollow(true));
+                let checked = menu_checked(action);
                 div()
                     .id(("sidebar-menu-a11y", ix))
                     .a11y_menu_item(
@@ -811,6 +1145,7 @@ impl Workspace {
                         checked,
                         menu.highlighted == Some(ix),
                     )
+                    .when(opens_submenu(action), |d| d.aria_expanded(false))
                     .when_some(
                         self.menu_shortcut(action, cx),
                         gpui::StatefulInteractiveElement::aria_keyshortcuts,
@@ -834,11 +1169,14 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
+        self.sync_sub_menu(window, cx);
         self.sync_menu_keys(window, cx);
         let told = self.told_menu_rows(cx);
+        let sub_menu = self.render_sub_menu(cx);
         let menu = self.menu.as_mut()?;
         let focus = menu.focus.clone();
         let at = crate::popup::to_screen(window, menu.position);
+        menu.at = at;
         menu.popup.ensure(
             || crate::popup::Anchor::At(at.0, at.1),
             |this: &mut Self| this.menu.as_mut().map(|m| &mut m.popup),
@@ -851,6 +1189,12 @@ impl Workspace {
             cx,
         );
         Some(
+            div()
+                .absolute()
+                .size_0()
+                // Beside the menu's own, not in it: each answers its keys.
+                .children(sub_menu)
+                .child(
             div()
                 .id("sidebar-menu-keys")
                 .role(gpui::Role::Menu)
@@ -875,25 +1219,16 @@ impl Workspace {
                 .on_action(cx.listener(|this, _: &MenuEnd, _, cx| {
                     this.sidebar_menu_edge(true, cx);
                 }))
-                // Right opens the list a row opens ("Show hidden items ›"), Left goes back from
-                // it; otherwise they do nothing (and don't reach what is behind).
-                .on_action(cx.listener(|this, _: &MenuLeft, _, cx| {
-                    if this.menu.as_ref().is_some_and(|m| m.parent.is_some()) {
-                        this.open_menu_level(&super::super::arrange::LayoutAction::Back, cx);
-                    }
-                }))
-                .on_action(cx.listener(|this, _: &MenuRight, _, cx| {
-                    let opens = this.menu.as_ref().and_then(|m| {
-                        let (_, action) = m.items.get(m.highlighted?)?;
-                        match action {
-                            SidebarAction::Layout(layout) if layout.opens_list() => {
-                                Some(layout.clone())
-                            }
-                            _ => None,
-                        }
+                // Right opens the row's submenu, which answers Left; otherwise they do nothing (and
+                // don't reach what is behind).
+                .on_action(cx.listener(|_, _: &MenuLeft, _, _| {}))
+                .on_action(cx.listener(|this, _: &MenuRight, window, cx| {
+                    let row = this.menu.as_ref().and_then(|m| {
+                        let ix = m.highlighted?;
+                        opens_submenu(&m.items.get(ix)?.1).then_some(ix)
                     });
-                    if let Some(layout) = opens {
-                        this.open_menu_level(&layout, cx);
+                    if let Some(ix) = row {
+                        this.open_sub_menu(ix, true, window, cx);
                     }
                 }))
                 .on_action(cx.listener(|this, _: &MenuConfirm, window, cx| {
@@ -907,7 +1242,8 @@ impl Workspace {
                 .on_mouse_down_out(cx.listener(|this, _: &MouseDownEvent, _, cx| {
                     this.menu = None;
                     cx.notify();
-                }))
+                })),
+                )
                 .into_any_element(),
         )
     }
@@ -915,7 +1251,7 @@ impl Workspace {
     /// The key or click shown on the right of a menu row, as the file list's menu shows its
     /// keys: Ctrl+click for "Open in new tab" (nothing else tells it), and the tab and window
     /// keys as they are set in Settings.
-    fn menu_shortcut(&self, action: &SidebarAction, cx: &App) -> Option<SharedString> {
+    pub(super) fn menu_shortcut(&self, action: &SidebarAction, cx: &App) -> Option<SharedString> {
         use SidebarAction as A;
         let store = SettingsStore::try_global(cx);
         let key = |id: &str| {
@@ -968,6 +1304,8 @@ impl Workspace {
     ) -> Option<AnyElement> {
         let menu = self.menu.as_ref()?;
         let owner = menu.popup.owner();
+        let open = self.open_sub_menu_row(cx);
+        let places = Arc::clone(&self.active_view().read(cx).places);
         let mut rows: Vec<AnyElement> = Vec::with_capacity(menu.items.len() * 2);
         for (ix, (label, action)) in menu.items.iter().enumerate() {
             if line_before(&menu.items, ix) {
@@ -984,27 +1322,34 @@ impl Workspace {
                 );
             }
             let action = action.clone();
-            let folder = matches!(
-                action,
-                SidebarAction::HistoryJump { .. } | SidebarAction::TimelineStep { .. }
-            );
+            let history = match &action {
+                SidebarAction::HistoryJump { loc, .. }
+                | SidebarAction::TimelineStep { loc, .. } => {
+                    Some(loc.as_folder().and_then(|path| root_icon(path, &places)))
+                }
+                _ => None,
+            };
             // Where a history folder is, so two folders of the same name tell apart.
             let detail = menu_detail(&action);
             let shortcut = self.menu_shortcut(&action, cx);
             let enabled = self.menu_row_enabled(&action);
-            // "Expand to open folder" in the menu of the sidebar's empty space has its check.
-            let checked = matches!(action, SidebarAction::ToggleFollow(true));
-            // A history folder is drawn as a folder; the other rows get their command's icon.
-            let glyph = if folder { None } else { menu_glyph(&action) };
+            // "Expand to open folder" in the menu of the sidebar's empty space has its check, and
+            // "Show all as list" in the Favorites heading's.
+            let checked = menu_checked(&action);
+            // A history folder is drawn as a folder, or as the drive or server it is; the other
+            // rows get their command's icon.
+            let glyph = if history.is_some() {
+                None
+            } else {
+                menu_glyph(&action)
+            };
             let mark = div()
                 .size(theme::icon())
                 .flex_none()
                 .flex()
                 .items_center()
                 .justify_center()
-                .when(folder, |d| {
-                    d.child(kind_icon(FileKind::Folder, theme::icon()))
-                })
+                .children(history.map(folder_or_root))
                 .children(glyph.map(|glyph| {
                     svg()
                         .path(glyph.path())
@@ -1015,11 +1360,15 @@ impl Workspace {
                             theme::text_disabled()
                         })
                 }));
-            let highlighted = menu.highlighted == Some(ix);
+            let submenu = opens_submenu(&action);
+            let opens_left = open.is_some_and(|(_, left)| left);
+            let highlighted =
+                menu.highlighted == Some(ix) || open.is_some_and(|(from, _)| from == ix);
             let access = menu.access.get(ix).copied().flatten();
             rows.push(
                 div()
                     .id(("sidebar-menu-item", ix))
+                    .debug_selector(move || format!("sidebar-menu-item-{ix}"))
                     .a11y_menu_item(label.clone(), enabled, checked, false)
                     .when_some(
                         shortcut.clone(),
@@ -1047,8 +1396,8 @@ impl Workspace {
                     .child(mark)
                     .child(
                         div()
-                            .when(folder, gpui::Styled::flex_none)
-                            .when(!folder, |d| d.flex_1().min_w_0().truncate())
+                            .when(history.is_some(), gpui::Styled::flex_none)
+                            .when(history.is_none(), |d| d.flex_1().min_w_0().truncate())
                             .child(access_text(label.clone(), access, menu.cues)),
                     )
                     .when_some(detail, |d, detail| {
@@ -1072,25 +1421,44 @@ impl Workspace {
                                 .child(s),
                         )
                     })
-                    // "Show hidden items ›": it opens a list.
-                    .when(
-                        matches!(&action, SidebarAction::Layout(layout) if layout.opens_list()),
-                        |d| {
-                            d.child(
-                                svg()
-                                    .path(Icon::ChevronRight.path())
-                                    .flex_none()
-                                    .size(theme::icon_sm())
-                                    .text_color(theme::text_subtle()),
+                    .when(submenu, |d| d.child(submenu_chevron(opens_left)).relative())
+                    // Where its submenu goes.
+                    .when(submenu, |d| {
+                        let rows = Rc::clone(&menu.rows);
+                        d.child(
+                            canvas(
+                                move |bounds, _, _| {
+                                    rows.borrow_mut().insert(ix, bounds);
+                                },
+                                |_, (), _, _| {},
                             )
-                        },
-                    )
+                            .absolute()
+                            .top_0()
+                            .left_0()
+                            .size_full(),
+                        )
+                    })
+                    .on_mouse_move({
+                        let hover = crate::popup::listener_in(
+                            owner,
+                            cx,
+                            move |this, at: &(i32, i32), window, cx| {
+                                this.hover_menu_row(ix, *at, window, cx);
+                            },
+                        );
+                        // The pointer's place on the screen: the popup is its own window.
+                        move |event: &MouseMoveEvent, window, cx| {
+                            hover(&crate::popup::to_screen(window, event.position), window, cx);
+                        }
+                    })
                     .on_click(crate::popup::listener_in(
                         owner,
                         cx,
                         move |this, _: &ClickEvent, window, cx| {
                             this.drop_stale_menu();
-                            if this.menu.is_some() && enabled {
+                            if submenu {
+                                this.open_sub_menu(ix, false, window, cx);
+                            } else if this.menu.is_some() && enabled {
                                 this.run_sidebar_action(action.clone(), window, cx);
                             }
                             cx.notify();
@@ -1348,5 +1716,171 @@ impl Workspace {
             ));
         }
         items
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::settings::RemotePlace;
+    use crate::shell::KnownFolder;
+
+    /// Delete, Cut and Rename are offered for a folder that is just a folder: no drive, server,
+    /// share, place of the sidebar's or Windows', saved location, phone storage or Recycle Bin.
+    #[test]
+    #[cfg_attr(not(windows), ignore = "written with Windows paths")]
+    fn only_a_plain_folder_can_be_cut_renamed_and_deleted() {
+        let place = |path: &str, kind| Place {
+            label: String::new(),
+            path: path.into(),
+            kind,
+        };
+        let places = [
+            place(
+                r"C:\",
+                PlaceKind::Drive {
+                    remote: false,
+                    space: None,
+                },
+            ),
+            place(r"C:\Users\me", PlaceKind::Folder(KnownFolder::Profile)),
+            place(r"D:\Papers", PlaceKind::Folder(KnownFolder::Documents)),
+            place(r"C:\Users\me\Cloud", PlaceKind::Cloud),
+            place(r"\\wsl.localhost\Ubuntu", PlaceKind::Wsl),
+        ];
+        let settings = Settings {
+            remote_places: vec![RemotePlace {
+                url: "sftp://me@box/srv".into(),
+                key_file: None,
+                other: serde_json::Map::new(),
+            }],
+            ..Settings::default()
+        };
+        let shares = [PathBuf::from(r"\\nas\docs\team")];
+        let can = |path: &str| is_plain_folder(Path::new(path), &places, &settings, &shares, None);
+        for path in [
+            r"C:\",
+            r"E:\",
+            r"\\nas",
+            r"\\nas\docs",
+            r"\\nas\docs\team",
+            r"\\wsl.localhost\Ubuntu",
+            r"c:\users\ME",
+            r"D:\Papers",
+            r"C:\Users\me\Cloud",
+            r"C:\$Recycle.Bin",
+            r"C:\$RECYCLE.BIN\S-1-5-21",
+            "sftp://me@box/",
+            "sftp://me@box/srv",
+            "mtp://phone",
+            "mtp://phone/Storage",
+            "archive://D:/old/pack.zip!",
+            "archive://D:/old/pack.7z!/photos",
+        ] {
+            assert!(!can(path), "{path}");
+        }
+        for path in [
+            r"C:\Users\me\Projects",
+            r"D:\Papers\2026",
+            r"\\nas\docs\old",
+            r"\\nas\docs\team\old",
+            r"\\wsl.localhost\Ubuntu\srv",
+            "sftp://me@box/srv/old",
+            "mtp://phone/Storage/DCIM",
+            "archive://D:/old/pack.zip!/photos",
+        ] {
+            assert!(can(path), "{path}");
+        }
+        // A folder on a phone, as far as the phone lets its folders be renamed and deleted.
+        let dcim = Path::new("mtp://phone/Storage/DCIM");
+        let device = |access| is_plain_folder(dcim, &places, &settings, &shares, Some(access));
+        assert!(device(DeviceAccess::ALL));
+        assert!(!device(DeviceAccess::default()));
+        let deletes_only = DeviceAccess {
+            delete: true,
+            ..DeviceAccess::default()
+        };
+        assert!(!device(deletes_only));
+    }
+
+    /// A favorite is gone when it is the location the pane failed to open, and only then.
+    #[test]
+    fn a_favorite_is_gone_when_the_pane_failed_to_open_it() {
+        let failed = crate::explorer::FailedNav {
+            path: PathBuf::from("renamed"),
+            reason: "not found".into(),
+        };
+        assert!(folder_is_gone(Path::new("renamed"), Some(&failed)));
+        assert!(!folder_is_gone(Path::new("here"), Some(&failed)));
+        assert!(!folder_is_gone(Path::new("renamed"), None));
+    }
+
+    /// With its folder gone a favorite keeps taking itself off the list, moving and renaming, and
+    /// nothing that opens or reads the folder.
+    #[test]
+    fn a_missing_folders_favorite_keeps_only_what_needs_no_folder() {
+        let path = || PathBuf::from("gone");
+        for keeps in [
+            SidebarAction::TogglePin(path()),
+            SidebarAction::MoveToList(path()),
+            SidebarAction::MoveToTiles(path()),
+            SidebarAction::RenameFavorite(path()),
+            SidebarAction::CopyPath(path()),
+        ] {
+            assert!(works_without_folder(&keeps));
+        }
+        for needs in [
+            SidebarAction::OpenInNewTab(path()),
+            SidebarAction::OpenInNewWindow(path()),
+            SidebarAction::OpenInSplit(path()),
+            SidebarAction::OpenTerminal(path()),
+            SidebarAction::OpenInExplorer(path()),
+            SidebarAction::PasteInto(path()),
+            SidebarAction::CopyItem(path()),
+            SidebarAction::Properties(path(), true),
+            SidebarAction::MoreOptions(path()),
+        ] {
+            assert!(!works_without_folder(&needs));
+        }
+    }
+
+    /// Paste needs only a place files can go into: the ones above too, but no server, phone's top,
+    /// disc or Recycle Bin. A phone's folder takes what the phone says (`can_paste_into`).
+    #[test]
+    #[cfg_attr(not(windows), ignore = "written with Windows paths")]
+    fn files_are_pasted_into_anything_but_what_takes_none() {
+        let drive = |path: &str| Place {
+            label: String::new(),
+            path: path.into(),
+            kind: PlaceKind::Drive {
+                remote: false,
+                space: None,
+            },
+        };
+        let places = [drive(r"C:\"), drive(r"E:\")];
+        let takes =
+            |path: &str| takes_files(Path::new(path), &places, |root| root == Path::new(r"E:\"));
+        for path in [
+            r"C:\",
+            r"C:\Users\me",
+            r"\\nas\docs",
+            r"\\nas\docs\old",
+            "sftp://me@box/srv",
+            "mtp://phone/Storage/DCIM",
+            "archive://D:/old/pack.zip!",
+            "archive://D:/old/pack.zip!/photos",
+        ] {
+            assert!(takes(path), "{path}");
+        }
+        for path in [
+            r"E:\",
+            r"E:\photos",
+            r"\\nas",
+            r"C:\$Recycle.Bin",
+            "mtp://phone",
+            "archive://D:/old/pack.7z!/photos",
+        ] {
+            assert!(!takes(path), "{path}");
+        }
     }
 }

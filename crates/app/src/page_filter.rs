@@ -60,7 +60,7 @@ pub(crate) trait FilterPage {
     /// The scope the box names, with its icon (the Recycle Bin, a folder, This PC).
     fn search_scope(&self) -> (Icon, SharedString);
     /// The box's text while empty.
-    fn search_placeholder(&self) -> SharedString;
+    fn search_placeholder(&self, cx: &App) -> SharedString;
     /// The page's box, for the title row to draw and Ctrl+F to focus. `None`: the page draws its
     /// own (the folder list).
     fn search_box(&self) -> Option<Entity<SearchBox>>;
@@ -139,7 +139,7 @@ impl SearchBox {
                 target: page.filter_target()?,
                 icon,
                 scope,
-                placeholder: page.search_placeholder(),
+                placeholder: page.search_placeholder(cx),
             })
         });
         Self {
@@ -184,9 +184,10 @@ impl SearchBox {
         window.start_window_move();
     }
 
-    /// The text typed (without an IME composition in progress).
+    /// The text typed (without an IME composition in progress, except a Korean syllable, see
+    /// `TextInput::query_text`).
     pub(crate) fn query(&self, cx: &App) -> String {
-        self.input.read(cx).committed_text()
+        self.input.read(cx).query_text()
     }
 
     /// Whether the keyboard is in the box.

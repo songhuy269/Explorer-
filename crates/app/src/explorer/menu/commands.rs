@@ -4,6 +4,9 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use arke_core::archive_path::in_archive;
+use arke_core::path::{shown, shown_text};
+use arke_core::site::{Site, off_disk, site_of};
 use gpui::{Context, Window};
 use rust_i18n::t;
 
@@ -15,6 +18,7 @@ use crate::explorer::ops::{
 use crate::explorer::preview::PreviewPane;
 use crate::explorer::{AppEvent, Explorer, ExplorerEvent, Refresh, ViewDetails, spawn_thread};
 use crate::settings::SettingsStore;
+use crate::shell::SHARE_VERB;
 
 impl Explorer {
     #[expect(
@@ -32,7 +36,18 @@ impl Explorer {
             // Its source is still being read: it runs as soon as it is in (`run_pending_pin`).
             if let Some(menu) = self.context_menu.open.as_mut() {
                 menu.pending = menu.coming.get(ix).cloned();
+                menu.forget_picked();
             }
+            cx.notify();
+            return;
+        }
+        if let C::Recalled(ix) = command {
+            // The same: it runs once it is read, or now if it was since it was drawn.
+            if let Some(menu) = self.context_menu.open.as_mut() {
+                menu.pick_waiting(ix);
+            }
+            self.run_picked(cx);
+            cx.notify();
             return;
         }
         let keep = match command {
@@ -55,7 +70,17 @@ impl Explorer {
         let Some(menu) = self.context_menu.open.take() else {
             return;
         };
-        window.focus(&self.list_focus, cx);
+        self.give_back_keys(&menu, window, cx);
+        // The menu of a place outside the list: the window runs Arke's rows, as they aren't about
+        // what is selected here, and Windows' run as below.
+        if menu.by_window && keep.is_none() {
+            Self::run_side_row(command, cx);
+            cx.notify();
+            return;
+        }
+        let shares = menu
+            .verb_of(command)
+            .is_some_and(|verb| verb.eq_ignore_ascii_case(SHARE_VERB));
         let targets = menu.targets;
         let pending_drop = self.pending_drop.take();
         match command {
@@ -88,12 +113,24 @@ impl Explorer {
                 }
             }
             C::Open => self.open_targets(&targets, cx),
+            C::OpenAsFolder => {
+                let archives: Vec<PathBuf> = targets.into_iter().map(|(path, _)| path).collect();
+                self.open_as_folder(&archives, cx);
+            }
             C::OpenInNewTab => {
-                if let Some((path, true)) = targets.first().cloned() {
-                    cx.emit(ExplorerEvent::OpenInNewTab {
-                        path,
-                        activate: true,
-                    });
+                if Self::open_folders_in_tabs(&targets, cx) {
+                    // Several folders, each in a tab of its own.
+                } else if let Some((path, is_dir)) = targets.first().cloned() {
+                    let activate = crate::explorer::MENU_NEW_TAB_IN_FRONT;
+                    if is_dir {
+                        cx.emit(ExplorerEvent::OpenInNewTab { path, activate });
+                    } else {
+                        // A shortcut to a folder (#875): resolved as a double click does.
+                        self.open_archives_in(
+                            &[path],
+                            crate::explorer::enter::EnterIn::Tab { activate },
+                        );
+                    }
                 }
             }
             C::OpenInSplit => {
@@ -101,6 +138,7 @@ impl Explorer {
                     cx.emit(ExplorerEvent::OpenInSplit { path });
                 }
             }
+            C::ExtractAll => self.extract_all(cx),
             C::ExtractToFolder | C::ExtractHere => {
                 // Several selected: each in turn, in the order of the selection (#407).
                 for (path, dir) in &targets {
@@ -116,7 +154,11 @@ impl Explorer {
                 self.preview.read(cx).copy_text();
             }
             C::SelectAllText => self.preview.update(cx, PreviewPane::select_all_text),
-            C::Paste => self.paste_files(&PasteFiles, window, cx),
+            // From a folder's menu: into that folder; from the background's: into this one.
+            C::Paste | C::PasteInto => match targets.first() {
+                Some((folder, true)) => self.paste_into(folder.clone(), cx),
+                _ => self.paste_files(&PasteFiles, window, cx),
+            },
             C::Rename => self.rename_file(&RenameFile, window, cx),
             C::Delete => self.delete_files(&DeleteFiles, window, cx),
             C::DeleteForever => self.delete_permanently(&DeletePermanently, window, cx),
@@ -143,19 +185,23 @@ impl Explorer {
             C::Redo => self.redo_file_op(&crate::explorer::RedoFileOp, window, cx),
             C::Refresh => self.refresh(&Refresh, window, cx),
             C::ViewDetails => self.view_details(&ViewDetails, window, cx),
+            C::ViewList => self.view_list(&crate::explorer::ViewList, window, cx),
             C::ViewIcons => self.show_icons(cx),
             C::ViewColumns => self.view_columns(&crate::explorer::ViewColumns, window, cx),
             C::ViewPhotos => self.view_photos(&crate::explorer::ViewPhotos, window, cx),
             C::SortBy(column) => self.pick_sort_column(column, cx),
             C::SortDirection(ascending) => self.pick_sort_direction(ascending, cx),
-            C::CopyPath => self.copy_paths(&targets),
+            C::FolderOrder(order) => self.pick_folder_order(order, cx),
+            C::GroupOff => self.pick_group_off(cx),
+            C::GroupBy(by) => self.pick_group_by(by, cx),
+            C::FoldersOwnGroup => self.toggle_folders_own_group(cx),
+            C::CollapseAllGroups => self.collapse_all_groups(cx),
+            C::ExpandAllGroups => self.expand_all_groups(cx),
+            C::CopyPath => self.copy_paths(&targets, cx),
             C::CopyRelativePath => self.copy_relative_paths(&targets),
             C::CopyAddress => self.copy_address(&targets),
             C::EditAddress => self.start_edit_path(window, cx),
-            C::ClearHistory => {
-                crate::settings::SettingsStore::global(cx)
-                    .update(cx, |s, cx| s.update(|st| st.recent.clear(), cx));
-            }
+            C::ClearHistory => crate::session_state::clear_recent_folders(cx),
             C::RevealInExplorer => self.reveal_in_explorer(&targets),
             C::KeepOnDevice | C::FreeUpSpace => {
                 let pin = match (command, self.cloud_state(&targets)) {
@@ -174,6 +220,8 @@ impl Explorer {
                         )
                         .into_owned())));
                     }
+                    // Done or not, some may have changed: their marks are read again.
+                    let _ = tx.send(AppEvent::CloudPinned(paths));
                 });
             }
             C::OpenTerminal => self.open_terminal(&targets),
@@ -181,7 +229,12 @@ impl Explorer {
             C::MoveToNewFolder => self.move_into_new_folder(cx),
             C::CopyToPeer | C::MoveToPeer => self.transfer_to_peer(command == C::MoveToPeer, cx),
             C::OpenInNewWindow => {
-                if let Some((path, true)) = targets.first().cloned() {
+                // Several folders: as many windows as "Open in new tab" opens tabs.
+                for (path, _) in targets
+                    .into_iter()
+                    .filter(|(_, is_dir)| *is_dir)
+                    .take(crate::explorer::search_select::MAX_LOCATION_TABS)
+                {
                     crate::instance::open_new_window(Some(path));
                 }
             }
@@ -190,16 +243,22 @@ impl Explorer {
                     .into_iter()
                     .nth(ix)
                     .map(|a| a.exe);
-                if let (Some((path, _)), Some(app)) = (targets.first().cloned(), app) {
-                    crate::explorer::spawn_thread("open-with", move || {
-                        if let Err(err) = std::process::Command::new(&app).arg(&path).spawn() {
-                            log::warn!(
-                                "failed to use {} to open {}: {err}",
-                                app.display(),
-                                path.display()
-                            );
-                        }
-                    });
+                match (targets.first().cloned(), app) {
+                    (Some((path, _)), Some(app)) if in_archive(&path) => {
+                        self.open_packed_with(path, app, cx);
+                    }
+                    (Some((path, _)), Some(app)) => {
+                        crate::explorer::spawn_thread("open-with", move || {
+                            if let Err(err) = std::process::Command::new(&app).arg(&path).spawn() {
+                                log::warn!(
+                                    "failed to use {} to open {}: {err}",
+                                    app.display(),
+                                    path.display()
+                                );
+                            }
+                        });
+                    }
+                    _ => {}
                 }
             }
             // An app Windows offers for the file's type, from its "Open with" submenu (#821).
@@ -223,7 +282,7 @@ impl Explorer {
             // Windows' "Choose another app" dialog, with "Always", as Explorer opens it.
             C::ChooseApp => {
                 if let Some((path, false)) = targets.first().cloned() {
-                    self.choose_app(path, window);
+                    self.choose_app(path, window, cx);
                 }
             }
             C::ToggleSearchNetwork => {
@@ -270,22 +329,42 @@ impl Explorer {
                     });
                 }
             }
+            // The folder's own columns while it remembers its view (#1020); otherwise the
+            // app-wide ones, the same switches as Settings.
             C::ToggleColumn(col) => {
-                SettingsStore::global(cx).update(cx, |store, cx| {
-                    store.update(
-                        |st| {
-                            if let Some(on) = col.setting(st) {
-                                *on = !*on;
-                            }
-                        },
-                        cx,
-                    );
-                });
+                if let Some(columns) = self.own_columns_mut() {
+                    columns.set_shown(col, !columns.shown(col));
+                    self.remember_columns(cx);
+                    cx.notify();
+                } else {
+                    SettingsStore::global(cx).update(cx, |store, cx| {
+                        store.update(
+                            |st| {
+                                if let Some(on) = col.setting(st) {
+                                    *on = !*on;
+                                }
+                            },
+                            cx,
+                        );
+                    });
+                }
+            }
+            C::FitColumn(col) => {
+                self.autofit_column(col, window, cx);
+            }
+            C::FitColumns => {
+                self.fit_all_columns(window, cx);
             }
             C::ResetColumnOrder => {
-                SettingsStore::global(cx).update(cx, |store, cx| {
-                    store.update(|st| st.column_order.clear(), cx);
-                });
+                if let Some(columns) = self.own_columns_mut() {
+                    columns.set_order(crate::prefs::Col::MOVABLE);
+                    self.remember_columns(cx);
+                    cx.notify();
+                } else {
+                    SettingsStore::global(cx).update(cx, |store, cx| {
+                        store.update(|st| st.column_order.clear(), cx);
+                    });
+                }
             }
             C::ImportSettings => {
                 if let Some((path, false)) = targets.first().cloned() {
@@ -302,34 +381,23 @@ impl Explorer {
                     });
                 }
             }
+            C::Side(..) => Self::run_side_row(command, cx),
             // Disabled rows like "Loading..."; never executed.
-            C::DropCancel | C::MoreOptions | C::PinPending(_) => {}
+            C::DropCancel | C::MoreOptions | C::PinPending(_) | C::Recalled(_) => {}
+            C::Shell(_) | C::ShellPart { .. } if shares => {
+                self.share_files(&targets, keep.into_iter().chain(others), cx);
+            }
             C::Shell(id) => {
                 if let Some(session) = menu.shell_session {
-                    self.invoke_shell_menu(session, id, others, menu.position, window);
+                    let at = (targets.as_slice(), menu.position);
+                    self.invoke_shell_menu(session, id, others, at, window);
                 }
             }
             C::ShellPart { session, id } => {
-                self.invoke_shell_menu(session, id, others, menu.position, window);
+                let at = (targets.as_slice(), menu.position);
+                self.invoke_shell_menu(session, id, others, at, window);
             }
-            C::TogglePin => {
-                let path = match targets.first() {
-                    Some((path, true)) => Some(path.clone()),
-                    Some(_) => None,
-                    None => self.current_path().map(PathBuf::from),
-                };
-                if let Some(path) = path {
-                    let places = Arc::clone(&self.places);
-                    let mut went = None;
-                    SettingsStore::global(cx).update(cx, |s, cx| {
-                        s.update(|st| went = st.toggle_pin(&path, &places), cx);
-                    });
-                    if went == Some(crate::settings::PinPlace::List) {
-                        self.notice.text = Some(t!("sidebar.pinned_to_list").into_owned());
-                        crate::workspace::flash_pin(path);
-                    }
-                }
-            }
+            C::TogglePin => self.toggle_favorite(&targets, cx),
         }
         cx.notify();
     }
@@ -349,15 +417,18 @@ impl Explorer {
         self.open_files(files, cx);
     }
 
-    pub(in crate::explorer) fn copy_paths(&self, targets: &[(PathBuf, bool)]) {
-        // Same as Explorer's "Copy as path": each path quoted, one per line.
+    /// "Copy path": one path per line, written as Settings › Context menu says (#408 #391): in
+    /// quotes, as Explorer's "Copy as path" does, unless it was changed.
+    pub(crate) fn copy_paths(&self, targets: &[(PathBuf, bool)], cx: &gpui::App) {
+        let style =
+            SettingsStore::try_global(cx).map_or_default(|s| s.read(cx).settings.copy_path_style);
         let text = if targets.is_empty() {
             self.current_path()
-                .map_or_default(|p| format!("\"{}\"", p.display()))
+                .map_or_default(|p| style.format(&shown_text(p)))
         } else {
             targets
                 .iter()
-                .map(|(p, _)| format!("\"{}\"", p.display()))
+                .map(|(p, _)| style.format(&shown_text(p)))
                 .collect::<Vec<_>>()
                 .join("\r\n")
         };
@@ -379,13 +450,15 @@ impl Explorer {
         let Some(here) = self.current_path() else {
             return;
         };
-        let remote = arke_core::remote::is_remote(here);
+        // What is in an archive is copied the way its full path is, as a path through the archive.
+        let server = matches!(site_of(here), Site::Server(_));
+        let here = shown(here);
         let lines: Vec<String> = targets
             .iter()
-            .filter_map(|(path, _)| path.strip_prefix(here).ok())
-            .map(|rel| {
-                let rel = rel.display().to_string();
-                if remote { rel.replace('\\', "/") } else { rel }
+            .filter_map(|(path, _)| {
+                let path = shown(path);
+                let rel = path.strip_prefix(&here).ok()?.display().to_string();
+                Some(if server { rel.replace('\\', "/") } else { rel })
             })
             .collect();
         if lines.is_empty() {
@@ -413,7 +486,7 @@ impl Explorer {
         else {
             return;
         };
-        let text = path.display().to_string();
+        let text = shown_text(&path);
         let shell = Arc::clone(&self.services.shell);
         let tx = self.events_tx.clone();
         spawn_thread("copy-address", move || {
@@ -434,7 +507,7 @@ impl Explorer {
         cx: &mut Context<Self>,
     ) {
         let targets = self.menu_targets();
-        self.copy_paths(&targets);
+        self.copy_paths(&targets, cx);
         cx.notify();
     }
 
@@ -449,13 +522,18 @@ impl Explorer {
         let shell = Arc::clone(&self.services.shell);
         let tx = self.events_tx.clone();
         crate::explorer::spawn_thread("create-shortcuts", move || {
-            if let Err(err) = shell.create_shortcuts(&sources, &dest) {
-                let _ = tx.send(crate::explorer::AppEvent::Notice(Err(t!(
-                    "dnd.shortcut_failed",
-                    error = err
-                )
-                .into_owned())));
-            }
+            let event = match shell.create_shortcuts(&sources, &dest) {
+                Ok(items) if items.is_empty() => return,
+                Ok(items) => {
+                    let verb = "menu.new_shortcut";
+                    AppEvent::Made { verb, items }
+                }
+                Err(err) => {
+                    let why = t!("dnd.shortcut_failed", error = err);
+                    AppEvent::Notice(Err(why.into_owned()))
+                }
+            };
+            let _ = tx.send(event);
         });
         cx.notify();
     }
@@ -484,9 +562,13 @@ impl Explorer {
     }
 
     /// Windows' own "Open with" dialog for `path`, owned by this window.
-    pub(crate) fn choose_app(&self, path: PathBuf, window: &Window) {
-        let shell = Arc::clone(&self.services.shell);
+    pub(crate) fn choose_app(&self, path: PathBuf, window: &Window, cx: &mut gpui::App) {
         let owner = Self::owner_from(window);
+        if in_archive(&path) {
+            self.choose_app_for_packed(path, owner, cx);
+            return;
+        }
+        let shell = Arc::clone(&self.services.shell);
         let tx = self.events_tx.clone();
         crate::explorer::spawn_thread("choose-app", move || {
             if let Err(err) = shell.choose_app(&path, owner) {
@@ -522,8 +604,15 @@ impl Explorer {
         });
     }
 
-    /// Arke's own Properties window for `targets` (full path, whether it is a folder).
+    /// Arke's own Properties window for `targets` (full path, whether it is a folder). None for
+    /// items on a server, whose menu has no Properties either: the window would walk their folders
+    /// and read their pictures, which means downloading them. Of items in an archive it shows what
+    /// the archive says (`properties/archived.rs`).
     pub(crate) fn open_properties(&self, targets: Vec<(PathBuf, bool)>, cx: &mut Context<Self>) {
+        let outside = |path: &PathBuf| off_disk(path) && !in_archive(path);
+        if targets.iter().any(|(path, _)| outside(path)) {
+            return;
+        }
         let services = self.services.clone();
         // Opened once the menu or key press that asked for it is done with this window.
         cx.defer(move |cx| {

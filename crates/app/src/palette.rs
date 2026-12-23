@@ -50,6 +50,8 @@ pub(crate) fn bind_keys(cx: &mut App) {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Target {
     Path(PathBuf),
+    /// Open a web page in the browser
+    WebPage(String),
     /// Switch to an open tab
     Tab(usize),
     /// Open a saved workspace by name
@@ -89,7 +91,14 @@ pub(crate) struct Candidate {
 
 #[derive(Clone, Debug)]
 pub(crate) enum PaletteEvent {
-    Chosen { target: Target, split: bool },
+    /// `source` is the kind of row: only the "new tab on this folder" row (empty box) asks for a
+    /// second tab on a folder that is open; a typed or listed path goes where "One tab per
+    /// folder" says.
+    Chosen {
+        target: Target,
+        split: bool,
+        source: Source,
+    },
     Dismissed,
 }
 
@@ -199,7 +208,7 @@ impl LocationPalette {
     }
 
     fn refresh(&mut self, cx: &mut Context<Self>) {
-        let query = self.input.read(cx).committed_text();
+        let query = self.input.read(cx).query_text();
         let query = query.trim();
         self.command_mode = query.starts_with('>');
         if let Some(rest) = query.strip_prefix('>') {
@@ -210,10 +219,25 @@ impl LocationPalette {
         if query.is_empty() {
             rows.push(Row {
                 candidate: Candidate {
-                    label: self.current.display().to_string(),
+                    label: arke_core::path::shown_text(&self.current),
                     icon: None,
                     target: Target::Path(self.current.clone()),
                     source: Source::Current,
+                },
+                highlights: Vec::new(),
+                shortcut: None,
+            });
+        } else if let Some(page) = crate::settings::SettingsStore::global(cx)
+            .read(cx)
+            .settings
+            .web_page(query, Some(&self.current))
+        {
+            rows.push(Row {
+                candidate: Candidate {
+                    label: page.clone(),
+                    icon: None,
+                    target: Target::WebPage(page),
+                    source: Source::Typed,
                 },
                 highlights: Vec::new(),
                 shortcut: None,
@@ -223,7 +247,7 @@ impl LocationPalette {
             if let Some(path) = arke_core::path::resolve_input(&self.current, &expanded) {
                 rows.push(Row {
                     candidate: Candidate {
-                        label: path.display().to_string(),
+                        label: arke_core::path::shown_text(&path),
                         icon: None,
                         target: Target::Path(path),
                         source: Source::Typed,
@@ -255,7 +279,12 @@ impl LocationPalette {
         };
         // In a split, "switch to open tab" makes no sense; open the same folder beside it instead.
         let target = row.candidate.target.clone();
-        cx.emit(PaletteEvent::Chosen { target, split });
+        let source = row.candidate.source;
+        cx.emit(PaletteEvent::Chosen {
+            target,
+            split,
+            source,
+        });
     }
 
     fn up(&mut self, _: &PaletteUp, _: &mut Window, cx: &mut Context<Self>) {
@@ -366,7 +395,7 @@ impl LocationPalette {
 
 impl LocationPalette {
     /// Footer: key hints, plus a pointer to where file search lives.
-    fn render_footer(commands: bool) -> impl IntoElement {
+    fn render_footer(commands: bool, cx: &App) -> impl IntoElement {
         let hint = |key: &'static str, text: String| {
             div()
                 .flex_none()
@@ -407,7 +436,11 @@ impl LocationPalette {
                         .min_w_0()
                         .truncate()
                         .text_right()
-                        .child(t!("palette.find_files_hint").to_string()),
+                        .child(crate::commands::with_key(
+                            t!("palette.find_files_hint"),
+                            "focus_filter",
+                            cx,
+                        )),
                 )
             })
     }
@@ -564,7 +597,7 @@ impl Render for LocationPalette {
                     })
                     .children(rows),
             )
-            .child(Self::render_footer(self.command_mode))
+            .child(Self::render_footer(self.command_mode, cx))
     }
 }
 

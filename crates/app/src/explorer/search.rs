@@ -10,6 +10,7 @@ use std::sync::Arc;
 use arke_core::{SearchHit, SearchResults, SearchService, SearchSort};
 use gpui::{Context, ScrollStrategy, UniformListScrollHandle};
 
+use super::search_select::Fresh;
 use super::{Explorer, similar};
 
 /// A pane's search: its mode, the walk and what it found. The search ends with
@@ -40,7 +41,8 @@ pub(crate) struct Search {
     /// to relevance doesn't search again).
     pub(super) relevance: Option<Arc<Vec<Arc<SearchHit>>>>,
     /// Deleted or moved away since the walk started: the walk doesn't watch for changes, so
-    /// hits at or below these are left out of every result until the next fresh walk.
+    /// hits at or below these are left out of every result until the next fresh walk. Across
+    /// the PC, until the index finds something there again (`scope.rs`).
     pub(super) gone: Vec<PathBuf>,
     /// The keyboard cursor in the results.
     pub(crate) cursor: Option<usize>,
@@ -82,6 +84,13 @@ impl Search {
 }
 
 impl Explorer {
+    /// What this pane holds, for the problem report's memory line: the items its folder lists,
+    /// and what its subfolder search keeps. Counts kept as they change, so this walks nothing.
+    pub(crate) fn memory_held(&self) -> (usize, &arke_core::search::Footprint) {
+        let listed = self.model.as_ref().map_or(0, |m| m.entries.len());
+        (listed, self.search.service.footprint())
+    }
+
     pub(super) fn set_search_mode(&mut self, on: bool, cx: &mut Context<Self>) {
         if self.search.mode == on {
             return;
@@ -93,7 +102,7 @@ impl Explorer {
         } else {
             self.search.end();
             self.reset_search_pick();
-            self.pc_query.cancel();
+            self.pc_query.close();
         }
         self.ensure_filtered(cx);
         self.resolve_cursor();
@@ -132,18 +141,39 @@ impl Explorer {
         let key = (root.clone(), self.display.show_hidden);
         // Names as typed first; similar ones once asked for (#396, `explorer/similar.rs`).
         let query = self.search_query();
+        // The folder's own items as the pane lists them: the index may not have a file just made
+        // there yet (#1216). Only a shared reference, so a key typed costs nothing.
+        let listing = self.root_listing(&root);
         if self.search.root.as_ref() == Some(&key) {
-            self.search.service.set_parsed(query);
+            self.search.service.set_listed(query, listing);
         } else {
             self.search
                 .service
-                .start_parsed(root, self.display.show_hidden, query);
+                .start_listed(root, self.display.show_hidden, query, listing);
             self.search.root = Some(key);
             self.search.gone.clear();
         }
         self.search.scroll.scroll_to_item(0, ScrollStrategy::Top);
         self.search.cursor = None;
         self.similar.unfocus();
+    }
+
+    /// What the pane lists for `root`, when that is the folder it shows and the listing is
+    /// complete and made under the rules in force: the first level of a search there. It holds
+    /// the items the pane shows, so what the pane hides (dot-prefixed names or protected files,
+    /// when those settings are on) is not in the first level either. While another listing is
+    /// on its way (a setting just changed what it holds) there is none, and the index or the
+    /// walk gives the first level as before.
+    fn root_listing(&self, root: &Path) -> Option<arke_core::RootListing> {
+        if self.pending.is_some()
+            || self.display.hidden_rules != arke_core::entry::hidden_rules_version()
+        {
+            return None;
+        }
+        self.model
+            .as_ref()
+            .filter(|m| m.complete && m.path == root)
+            .map(|m| Arc::clone(&m.entries))
     }
 
     pub(super) fn handle_search(&mut self, results: SearchResults, cx: &mut Context<Self>) {
@@ -160,15 +190,13 @@ impl Explorer {
             cx.notify();
             return;
         }
-        let results = self.without_gone(results);
-        let results = self.arrange_results(results);
-        self.show_search_results(results);
+        self.show_search_results(results, Fresh::Query);
         cx.notify();
     }
 
     /// Fresh results in the order the header chose (they arrive in relevance order). Sorting a
     /// few thousand hits takes about a millisecond, and only happens once a header was clicked.
-    pub(crate) fn arrange_results(&mut self, mut results: SearchResults) -> SearchResults {
+    pub(super) fn arrange_results(&mut self, mut results: SearchResults) -> SearchResults {
         self.search.relevance = None;
         if let Some(sort) = self.search.sort {
             self.search.relevance = Some(Arc::clone(&results.hits));
@@ -178,8 +206,8 @@ impl Explorer {
     }
 
     /// A search results header was clicked: sort by that column, flip it, or (a third click) go
-    /// back to relevance. The results on screen are reordered without searching again, and the
-    /// cursor stays on its hit.
+    /// back to relevance. The results on screen are reordered without searching again (unless "this
+    /// PC" found more than it lists, see [`Self::pc_sorted`]), and the cursor stays on its hit.
     pub(crate) fn click_search_header(
         &mut self,
         column: arke_core::SearchColumn,
@@ -217,6 +245,7 @@ impl Explorer {
         } else {
             self.search.scroll.scroll_to_item(0, ScrollStrategy::Top);
         }
+        self.pc_sorted(cx);
         cx.notify();
     }
 
@@ -264,6 +293,7 @@ impl Explorer {
             return;
         }
         self.search.gone.extend(removed.iter().cloned());
+        self.pc_query.leave_out(removed);
         if let Some(results) = self.search.results.take() {
             let results = self.without_gone(results);
             // The relevance order loses them too.

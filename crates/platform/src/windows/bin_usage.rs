@@ -122,6 +122,11 @@ struct State {
     listed: Option<bool>,
     /// Records the watcher named, to look at again.
     pending: HashSet<String>,
+    /// Records a fast delete of this process is writing ([`Tracker::writing`]): the watcher leaves
+    /// them alone until it ends, as the delete counts them itself ([`Tracker::note_added`]).
+    /// Reading one as it was written made closing it wait for real-time antivirus, now and then
+    /// for 60 ms (20,000 files took 27 s where the same calls alone took 8, 12-18).
+    own: HashSet<String>,
     /// The watcher lost changes: list the folder again.
     rescan: bool,
     /// Bumped by each scan, so it tells the records it saw from ones gone since.
@@ -238,11 +243,84 @@ impl Tracker {
         }
     }
 
+    /// The fast path is about to write the record `name`: the watcher leaves it alone until
+    /// [`Self::settled`].
+    pub(crate) fn writing(&self, bin: &Path, name: &str) {
+        if let Some(tracked) = self.get(bin) {
+            tracked.state.lock().own.insert(name.to_owned());
+        }
+    }
+
+    /// The fast delete that wrote the records `names` ended: the watcher looks at them again
+    /// when it names them (they were counted, [`Self::note_added`], or never written).
+    pub(crate) fn settled(&self, bin: &Path, names: &[String]) {
+        if let Some(tracked) = self.get(bin) {
+            let mut state = tracked.state.lock();
+            for name in names {
+                state.own.remove(name);
+            }
+        }
+    }
+
     /// This record was deleted (with its item, to make room).
     pub(crate) fn note_removed(&self, bin: &Path, name: &str) {
         if let Some(tracked) = self.get(bin) {
             tracked.state.lock().remove(name);
         }
+    }
+
+    /// Lists `bin`'s folder again and forgets the records no longer in it, or whose item (`$R`)
+    /// is gone, returning what the rest hold. A delete goes by this before deleting older items
+    /// for good to make room: a record the watcher missed going, or one left without its item,
+    /// would count bytes that aren't there (Windows doesn't count them), and room would be made
+    /// for nothing, deleting items Windows would have kept (#1163). `None` when the folder can't
+    /// be listed or the bin isn't kept track of: no room is made then.
+    pub(crate) fn reconcile(&self, bin: &Path) -> Option<u64> {
+        let tracked = self.get(bin)?;
+        let listed: HashSet<String> = match self.fs.read_dir(&tracked.path).and_then(|it| {
+            let mut records = HashSet::new();
+            let mut items = HashSet::new();
+            for entry in it {
+                let entry = entry?;
+                if let Some(rest) = entry.name.strip_prefix("$R") {
+                    items.insert(rest.to_owned());
+                } else if entry.kind == EntryKind::File && entry.name.starts_with("$I") {
+                    records.insert((*entry.name).to_owned());
+                }
+            }
+            records.retain(|name| items.contains(&name[2..]));
+            Ok(records)
+        }) {
+            Ok(listed) => listed,
+            Err(e) => {
+                log::info!(
+                    "recycle bin {}: can't be listed to check its total ({e}); no room made",
+                    bin.display()
+                );
+                return None;
+            }
+        };
+        let mut state = tracked.state.lock();
+        let before = state.total;
+        let gone: Vec<String> = state
+            .records
+            .keys()
+            .filter(|name| !listed.contains(*name))
+            .cloned()
+            .collect();
+        for name in &gone {
+            state.remove(name);
+        }
+        let total = state.total;
+        drop(state);
+        if !gone.is_empty() {
+            log::warn!(
+                "recycle bin {}: {} records counted were gone ({before} bytes counted, {total} there); corrected before making room",
+                bin.display(),
+                gone.len(),
+            );
+        }
+        Some(total)
     }
 
     /// The items in `bin` whose record is version 2 (the layout the fast path reads), in no order.
@@ -433,11 +511,16 @@ impl Bin {
         let mut state = self.state.lock();
         match event {
             WatchEvent::Changed(paths) => {
-                state
-                    .pending
-                    .extend(paths.into_iter().filter_map(|p| record_name(&p)));
+                let names: Vec<String> = paths
+                    .into_iter()
+                    .filter_map(|p| record_name(&p))
+                    .filter(|name| !state.own.contains(name))
+                    .collect();
+                state.pending.extend(names);
             }
             WatchEvent::Rescan => state.rescan = true,
+            // Only tree watches say it; this watches one folder.
+            WatchEvent::Partial => {}
         }
         let wake = state.rescan || !state.pending.is_empty();
         drop(state);
@@ -495,7 +578,8 @@ impl Bin {
             }
         };
         let unknown: Vec<(String, Stamp)> = {
-            let mut state = self.state.lock();
+            let mut guard = self.state.lock();
+            let state = &mut *guard;
             let unknown: Vec<(String, Stamp)> = listed
                 .into_iter()
                 .filter(|(name, stamp)| match state.records.get_mut(name) {
@@ -503,7 +587,8 @@ impl Bin {
                         rec.seen = scan;
                         false
                     }
-                    _ => true,
+                    // Being written by a fast delete, which counts it ([`State::own`]).
+                    _ => !state.own.contains(name),
                 })
                 .collect();
             state.reading = Some(Reading {
@@ -511,6 +596,7 @@ impl Bin {
                 total: unknown.len(),
                 done: 0,
             });
+            drop(guard);
             unknown
         };
         let read = unknown.len();
@@ -862,6 +948,67 @@ mod tests {
         assert_eq!(tracker.bytes(&bin()), Some(70));
         tracker.note_removed(&bin(), "$INEWONE");
         assert_eq!(tracker.bytes(&bin()), Some(0));
+    }
+
+    /// A record the fast path is writing isn't read when the watcher names it, nor by a new
+    /// listing: the fast path counts it itself. Once its delete ends, the watcher's next word
+    /// about it is looked at again.
+    #[test]
+    fn records_being_written_are_left_to_the_fast_path() {
+        let fs = fake();
+        let tracker = Tracker::new(Arc::clone(&fs) as Arc<dyn Fs>, None);
+        assert_eq!(tracker.bytes(&bin()), Some(0));
+        tracker.writing(&bin(), "$IOWNONE");
+        add_record(&fs, "OWNONE", VERSION, 40);
+        fs.emit_changed(&bin(), &["$IOWNONE", "$ROWNONE"]);
+        fs.emit(&bin(), &WatchEvent::Rescan);
+        std::thread::sleep(Duration::from_millis(100));
+        assert_eq!(
+            tracker.bytes(&bin()),
+            Some(0),
+            "not read while it is written"
+        );
+
+        tracker.settled(&bin(), &["$IOWNONE".to_owned()]);
+        fs.emit_changed(&bin(), &["$IOWNONE"]);
+        settles(&tracker, 40);
+    }
+
+    /// #1163: records gone without the watcher saying so are dropped before room is made, so
+    /// nothing is deleted for bytes that aren't there.
+    #[test]
+    fn records_gone_unnoticed_are_dropped_before_making_room() {
+        let fs = fake();
+        add_record(&fs, "AAAAAA", VERSION, 100);
+        add_record(&fs, "BBBBBB", VERSION, 40);
+        let tracker = Tracker::new(Arc::clone(&fs) as Arc<dyn Fs>, None);
+        assert_eq!(tracker.bytes(&bin()), Some(140));
+        // Gone, and no change reported.
+        fs.remove(&bin(), "$IAAAAAA");
+        fs.remove(&bin(), "$RAAAAAA");
+        assert_eq!(tracker.bytes(&bin()), Some(140), "still counted");
+
+        assert_eq!(tracker.reconcile(&bin()), Some(40));
+        assert_eq!(tracker.bytes(&bin()), Some(40));
+        let names: Vec<String> = tracker
+            .candidates(&bin())
+            .into_iter()
+            .map(|c| c.name)
+            .collect();
+        assert_eq!(names, ["$IBBBBBB"], "no longer a candidate either");
+
+        // A record left without its item holds nothing either.
+        add_record(&fs, "CCCCCC", VERSION, 7);
+        fs.emit_changed(&bin(), &["$ICCCCCC", "$RCCCCCC"]);
+        settles(&tracker, 47);
+        fs.remove(&bin(), "$RCCCCCC");
+        assert_eq!(tracker.reconcile(&bin()), Some(40));
+
+        assert_eq!(
+            Tracker::new(FakeFs::new(), None).reconcile(&bin()),
+            None,
+            "a bin not kept track of makes no room"
+        );
     }
 
     #[test]

@@ -47,8 +47,8 @@ pub fn active() -> bool {
     ACTIVE.get()
 }
 
-/// Accessible name of a file list row: the name, then type, size and date when known, the way
-/// Explorer reads its Details view.
+/// Accessible name of a list row: the name, then each detail that isn't empty, the way Explorer
+/// reads its Details view.
 pub fn item_label<S: AsRef<str>>(name: &str, details: &[S]) -> String {
     let mut label = name.to_owned();
     for part in details
@@ -184,6 +184,19 @@ pub trait A11yExt: StatefulInteractiveElement + Sized {
         // AccessKit reads a label's text from its value, not its name.
         let text = text();
         self.a11y(Role::Label, text.clone())
+            .a11y_node(move |node| node.set_value(text))
+    }
+
+    /// Text a screen reader reaches that is only the text: a label node with the text as its value
+    /// and no name, so it never shares a name with a control that the same words name (a settings
+    /// row's title and its switch). Only while a client is attached.
+    #[must_use]
+    fn a11y_text_only(self, text: impl FnOnce() -> String) -> Self {
+        if !active() {
+            return self;
+        }
+        let text = text();
+        self.role(Role::Label)
             .a11y_node(move |node| node.set_value(text))
     }
 

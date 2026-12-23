@@ -48,7 +48,7 @@ use super::settings_panel::{self as panel, OnPick, TileLook};
 use crate::a11y::A11yExt as _;
 use crate::assets::Icon;
 use crate::keynav::KeyStop as _;
-use crate::onboarding::{Connect, Item, Source, Takeover};
+use crate::onboarding::{self, Connect, Item, Source, Takeover};
 use crate::settings::{
     DarkShade, Density, Material, Settings, SettingsStore, TabLayout, ThemeMode,
 };
@@ -351,10 +351,16 @@ impl WelcomePage {
         if let Some(on) = connect.start_menu
             && on != s.start_menu
         {
-            lines.push(setting(t!("settings.start_menu"), on_off(on)));
+            lines.push(setting(
+                t!(super::settings_panel::START_MENU_TITLE),
+                on_off(on),
+            ));
         }
         if connect.autostart != s.autostart {
-            lines.push(setting(t!("settings.autostart"), on_off(connect.autostart)));
+            lines.push(setting(
+                t!(super::settings_panel::AUTOSTART_TITLE),
+                on_off(connect.autostart),
+            ));
         }
         let pins = match &self.pins {
             Pins::Read(list) => list.iter().filter(|(_, on)| *on).count(),
@@ -377,7 +383,7 @@ fn on_off(on: bool) -> Cow<'static, str> {
 
 fn takeover_title(takeover: Takeover) -> Cow<'static, str> {
     match takeover {
-        Takeover::Off => t!("onboarding.takeover_off"),
+        Takeover::Off => t!(crate::onboarding::KEEP_TITLE),
         Takeover::Folders => t!("settings.takeover"),
         Takeover::FoldersAndWinE => t!("onboarding.takeover_all"),
     }
@@ -504,12 +510,26 @@ fn heading() -> AnyElement {
                 .child(title),
         )
         .child(
-            div()
+            line("welcome-lead", t!("welcome.lead").into_owned())
                 .text_size(theme::fs_13())
-                .text_color(theme::text_muted())
-                .child(t!("welcome.lead").into_owned()),
+                .text_color(theme::text_muted()),
         )
         .into_any_element()
+}
+
+/// A line of static text with a node a screen reader reaches, in the order the page is drawn:
+/// text that isn't on a control isn't read otherwise (#2188). Every text of the page goes through
+/// this, so none is left out.
+fn line(
+    id: impl Into<gpui::ElementId>,
+    text: impl Into<gpui::SharedString>,
+) -> gpui::Stateful<gpui::Div> {
+    let text: gpui::SharedString = text.into();
+    let spoken = text.clone();
+    div()
+        .id(id)
+        .a11y_text(move || spoken.to_string())
+        .child(text)
 }
 
 /// Get started: a large accent button. `focus`: the page's first control, where the keyboard
@@ -568,12 +588,12 @@ impl WelcomePage {
         );
         let pins = match &self.pins {
             Pins::Reading => (
-                t!("onboarding.pins_reading").into_owned(),
-                t!("onboarding.pins_desc").into_owned(),
+                t!(onboarding::PINS_READING).into_owned(),
+                t!(onboarding::PINS_DESC).into_owned(),
             ),
             Pins::Failed => (
                 t!("welcome.pins_nothing").into_owned(),
-                t!("onboarding.pins_failed").into_owned(),
+                t!(onboarding::PINS_FAILED).into_owned(),
             ),
             Pins::Read(list) => {
                 let names: Vec<String> = list
@@ -584,12 +604,12 @@ impl WelcomePage {
                 if names.is_empty() {
                     (
                         t!("welcome.pins_nothing").into_owned(),
-                        t!("onboarding.pins_desc").into_owned(),
+                        t!(onboarding::PINS_DESC).into_owned(),
                     )
                 } else {
                     (
                         tn!("welcome.pins_value", names.len()).into_owned(),
-                        t!("welcome.pins_sub", names = names.join(", ")).into_owned(),
+                        t!(onboarding::PINS_SUB, names = names.join(", ")).into_owned(),
                     )
                 }
             }
@@ -598,7 +618,7 @@ impl WelcomePage {
             t!("welcome.sum_source"),
             t!("welcome.sum_look"),
             t!("welcome.sum_connect"),
-            t!("welcome.sum_pins"),
+            t!(onboarding::SUM_PINS),
         ];
         let cells = Section::ALL
             .into_iter()
@@ -639,25 +659,31 @@ impl WelcomePage {
             .text_size(theme::fs_12())
             .text_color(theme::text_muted());
         let will = if lines.is_empty() {
-            will.child(t!("welcome.will_nothing").into_owned())
+            will.child(line(
+                "welcome-will-nothing",
+                t!("welcome.will_nothing").into_owned(),
+            ))
         } else {
-            will.child(t!("welcome.will_title").into_owned())
-                .children(lines.into_iter().map(|line| {
-                    div()
-                        .flex()
-                        .items_start()
-                        .gap(theme::s_8())
-                        .pl(theme::s_4())
-                        .child(
-                            div()
-                                .mt(theme::s_6())
-                                .size(px(4.))
-                                .flex_none()
-                                .rounded(theme::R_FULL)
-                                .bg(theme::text_muted()),
-                        )
-                        .child(div().flex_1().min_w_0().child(line))
-                }))
+            will.child(line(
+                "welcome-will-title",
+                t!("welcome.will_title").into_owned(),
+            ))
+            .children(lines.into_iter().enumerate().map(|(ix, text)| {
+                div()
+                    .flex()
+                    .items_start()
+                    .gap(theme::s_8())
+                    .pl(theme::s_4())
+                    .child(
+                        div()
+                            .mt(theme::s_6())
+                            .size(px(4.))
+                            .flex_none()
+                            .rounded(theme::R_FULL)
+                            .bg(theme::text_muted()),
+                    )
+                    .child(line(("welcome-will-line", ix), text).flex_1().min_w_0())
+            }))
         };
         div()
             .flex()
@@ -727,10 +753,9 @@ impl WelcomePage {
     /// What the picked preset will change, before Get started applies it.
     fn changes(&self, s: &Settings) -> AnyElement {
         let note = |text: Cow<'static, str>| {
-            div()
+            line("welcome-changes-note", text.into_owned())
                 .text_size(theme::fs_12())
                 .text_color(theme::text_muted())
-                .child(text.into_owned())
                 .into_any_element()
         };
         if self.source.is_none() {
@@ -751,12 +776,16 @@ impl WelcomePage {
             .bg(theme::wash())
             .text_size(theme::fs_12())
             .child(
-                div()
-                    .font_weight(theme::FW_STRONG)
-                    .child(t!("onboarding.changes").into_owned()),
+                line(
+                    "welcome-changes-title",
+                    t!("onboarding.changes").into_owned(),
+                )
+                .font_weight(theme::FW_STRONG),
             )
-            .children(items.into_iter().map(|item| {
+            .children(items.into_iter().enumerate().map(|(ix, item)| {
                 div()
+                    .id(("welcome-change", ix))
+                    .a11y_text(move || format!("{}, {}", item.name(), item.value()))
                     .flex()
                     .gap(theme::s_8())
                     .child(
@@ -903,7 +932,7 @@ impl WelcomePage {
         let connect = self.connect_now(s);
         let (focus, (focused, keys)) = self.held(Group::Takeover, window);
         let page = cx.weak_entity();
-        let options = Takeover::ALL;
+        let options = Takeover::OFFERED;
         let on_pick: Vec<OnPick> = options
             .iter()
             .map(|&takeover| -> OnPick {
@@ -963,7 +992,11 @@ impl WelcomePage {
                             .size(theme::icon_sm())
                             .text_color(theme::text_muted()),
                     )
-                    .child(div().flex_1().min_w_0().child(note.into_owned())),
+                    .child(
+                        line("welcome-registry-note", note.into_owned())
+                            .flex_1()
+                            .min_w_0(),
+                    ),
             )
             .child(connect_checks(connect, &page));
         section_frame(
@@ -979,16 +1012,14 @@ impl WelcomePage {
     /// The Quick access folders to bring in, each with its box.
     fn pins_section(&self, cx: &Context<Self>) -> AnyElement {
         let note = |id: &'static str, text: Cow<'static, str>| {
-            div()
-                .id(id)
+            line(id, text.into_owned())
                 .debug_selector(move || id.to_owned())
                 .text_color(theme::text_muted())
-                .child(text.into_owned())
                 .into_any_element()
         };
         let body = match &self.pins {
-            Pins::Reading => note("welcome-pins-reading", t!("onboarding.pins_reading")),
-            Pins::Failed => note("welcome-pins-failed", t!("onboarding.pins_failed")),
+            Pins::Reading => note("welcome-pins-reading", t!(onboarding::PINS_READING)),
+            Pins::Failed => note("welcome-pins-failed", t!(onboarding::PINS_FAILED)),
             Pins::Read(list) if list.is_empty() => {
                 note("welcome-pins-none", t!("onboarding.pins_none"))
             }
@@ -1008,7 +1039,7 @@ impl WelcomePage {
         };
         section_frame(
             Section::Pins,
-            (t!("onboarding.pins_title"), t!("onboarding.pins_desc")),
+            (t!(onboarding::PINS_TITLE), t!(onboarding::PINS_DESC)),
             body,
         )
     }
@@ -1072,6 +1103,7 @@ fn section_frame(
 ) -> AnyElement {
     let ix = section.block();
     let title = title.into_owned();
+    let desc = desc.into_owned();
     div()
         .p(theme::s_16())
         .flex()
@@ -1095,10 +1127,9 @@ fn section_frame(
                         .child(title),
                 )
                 .child(
-                    div()
+                    line(("welcome-desc", ix), desc)
                         .text_size(theme::fs_12())
-                        .text_color(theme::text_muted())
-                        .child(desc.into_owned()),
+                        .text_color(theme::text_muted()),
                 ),
         )
         .child(body)
@@ -1185,33 +1216,34 @@ fn connect_checks(connect: Connect, page: &WeakEntity<WelcomePage>) -> AnyElemen
             ))
             .when(needed, |d| {
                 d.child(
-                    div()
-                        .pl(theme::icon() + theme::s_8())
-                        .text_size(theme::fs_12())
-                        .text_color(theme::text_subtle())
-                        .child(t!("onboarding.background_needed").into_owned()),
+                    line(
+                        "welcome-background-needed",
+                        t!("onboarding.background_needed").into_owned(),
+                    )
+                    .pl(theme::icon() + theme::s_8())
+                    .text_size(theme::fs_12())
+                    .text_color(theme::text_subtle()),
                 )
             }),
     );
     if let Some(start_menu) = connect.start_menu {
         rows = rows.child(super::report_page::check_row(
             "welcome-start-menu",
-            t!("settings.start_menu"),
+            t!(super::settings_panel::START_MENU_TITLE),
             start_menu,
             toggle(|c| c.start_menu = c.start_menu.map(|on| !on)),
         ));
     }
     rows.child(super::report_page::check_row(
         "welcome-autostart",
-        t!("settings.autostart"),
+        t!(super::settings_panel::AUTOSTART_TITLE),
         connect.autostart,
         toggle(|c| c.autostart = !c.autostart),
     ))
     .child(
-        div()
+        line("welcome-later-hint", t!("welcome.later_hint").into_owned())
             .text_size(theme::fs_12())
-            .text_color(theme::text_subtle())
-            .child(t!("welcome.later_hint").into_owned()),
+            .text_color(theme::text_subtle()),
     )
     .into_any_element()
 }
@@ -1228,10 +1260,16 @@ fn option_row(
     let title = takeover_title(takeover);
     let desc = takeover_desc(takeover);
     let label = title.to_string();
+    // What the choice does is read as its description: the drawn line under the name isn't a
+    // node of its own, being inside the row.
+    let spoken = crate::a11y::active().then(|| desc.to_string());
     let row = div()
         .id(("welcome-takeover", ix))
         .debug_selector(move || format!("welcome-takeover-{ix}"))
         .a11y_lazy(gpui::Role::RadioButton, move || label)
+        .when_some(spoken, |d, spoken| {
+            d.a11y_node(move |node| node.set_description(spoken))
+        })
         .aria_toggled(crate::a11y::toggled(selected))
         .when(
             claim,
@@ -1320,11 +1358,17 @@ fn pin_row(
 ) -> AnyElement {
     let name = folder_name(path);
     let label = name.clone();
+    let shown = path.display().to_string();
+    // The path under the name is read as the box's description.
+    let spoken = crate::a11y::active().then(|| shown.clone());
     let page = page.clone();
     div()
         .id(("welcome-pin", ix))
         .debug_selector(move || format!("welcome-pin-{ix}"))
         .a11y_lazy(gpui::Role::CheckBox, move || label)
+        .when_some(spoken, |d, spoken| {
+            d.a11y_node(move |node| node.set_description(spoken))
+        })
         .key_stop()
         .aria_toggled(crate::a11y::toggled(on))
         .flex()
@@ -1369,7 +1413,7 @@ fn pin_row(
                         .truncate()
                         .text_size(theme::fs_12())
                         .text_color(theme::text_muted())
-                        .child(path.display().to_string()),
+                        .child(shown),
                 ),
         )
         .on_click(move |_, _, cx| {
@@ -1539,7 +1583,8 @@ impl Workspace {
     }
 
     /// Once per run, as soon as the settings are loaded: on a first run (no settings file yet),
-    /// the page opens over the first tab.
+    /// the page opens over the first tab, or in a tab of its own beside a folder the window was
+    /// opened on, so Get started doesn't turn the folder asked for into Home.
     pub(super) fn welcome_on_startup(window: &Window, cx: &mut Context<Self>) {
         if cx.try_global::<WelcomeDecided>().is_some() {
             return;
@@ -1561,7 +1606,8 @@ impl Workspace {
         if due {
             // After this frame, so the start tab is in place first.
             cx.defer_in(window, |this, window, cx| {
-                this.open_welcome(true, None, window, cx);
+                let over_start_tab = !this.opened_on_folder;
+                this.open_welcome(over_start_tab, None, window, cx);
             });
         }
     }

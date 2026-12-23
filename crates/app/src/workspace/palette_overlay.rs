@@ -5,10 +5,12 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use arke_core::NavKind;
+use arke_core::path::shown_text;
 use gpui::{App, Context, Entity, Window, prelude::*};
 
 use super::{NewTab, OpenCommandPalette, OpenPalette, Workspace, home, sidebar};
 use crate::palette::{Candidate, Command, LocationPalette, PaletteEvent, Source, Target};
+
 use crate::settings::{NewTabAction, SettingsStore};
 
 impl Workspace {
@@ -48,7 +50,12 @@ impl Workspace {
         };
         SettingsStore::global(cx).update(cx, |store, cx| {
             store.update(
-                |s| crate::commands::remember(&mut s.recent_commands, id),
+                |s| {
+                    // Off in Settings (#977): nothing new is kept.
+                    if s.remember_commands {
+                        crate::commands::remember(&mut s.recent_commands, id);
+                    }
+                },
                 cx,
             );
         });
@@ -78,19 +85,19 @@ impl Workspace {
                 continue;
             }
             if let Some(path) = tab.view().read(cx).display_path() {
-                push(
-                    path.display().to_string(),
-                    None,
-                    Target::Tab(ix),
-                    Source::Tab,
-                );
+                push(shown_text(path), None, Target::Tab(ix), Source::Tab);
             }
         }
         // The current folder is already the first entry ("New tab here"); do not list it again.
-        let recent = SettingsStore::global(cx).read(cx).settings.recent.clone();
+        let recent = SettingsStore::global(cx)
+            .read(cx)
+            .state
+            .get()
+            .recent
+            .clone();
         for path in recent.iter().filter(|p| **p != current) {
             push(
-                path.display().to_string(),
+                shown_text(path),
                 None,
                 Target::Path(path.clone()),
                 Source::Recent,
@@ -185,7 +192,12 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let PaletteEvent::Chosen { target, split } = event else {
+        let PaletteEvent::Chosen {
+            target,
+            split,
+            source,
+        } = event
+        else {
             self.dismiss_palette(window, cx);
             return;
         };
@@ -204,6 +216,10 @@ impl Workspace {
                 None => return,
             },
             Target::Path(path) => path.clone(),
+            Target::WebPage(url) => {
+                super::update_page::open_url(url, cx);
+                return;
+            }
             Target::Workspace(name) => {
                 self.open_saved_workspace(name, window, cx);
                 return;
@@ -220,8 +236,9 @@ impl Workspace {
             self.open_in_split(tab_ix, from_pane, path, window, cx);
         } else {
             let at = self.tabs.len();
-            if crate::explorer::same_folder(&path, &self.current_dir(cx)) {
-                // "New tab here" asks for a second tab on this folder.
+            if *source == Source::Current {
+                // "New tab here" (the row of an empty box) asks for a second tab on this folder.
+                // The same path typed goes through the one-tab-per-folder check like any other.
                 self.open_tab(path, at, true, window, cx);
             } else {
                 self.open_folder_tab(path, at, true, window, cx);

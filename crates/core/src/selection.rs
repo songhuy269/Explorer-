@@ -156,6 +156,14 @@ impl Selection {
         self.bump_revision();
     }
 
+    /// Takes the cursor off the items (it went to a row that isn't one). The selection and the
+    /// anchor stay, so a range can go on past that row.
+    pub fn leave_cursor(&mut self) {
+        if self.cursor.take().is_some() {
+            self.bump_revision();
+        }
+    }
+
     /// Name of the item the cursor is on.
     pub fn cursor_name(&self) -> Option<&Arc<str>> {
         self.cursor.as_ref()
@@ -223,6 +231,18 @@ impl Selection {
         self.names.clear();
         self.names
             .extend(entries.iter().map(|e| Arc::clone(&e.name)));
+        self.bump_revision();
+    }
+
+    /// "Invert selection" (#879): selects the items of `entries` that aren't selected and
+    /// deselects the ones that are. The cursor and anchor stay.
+    pub fn invert(&mut self, entries: &[Entry]) {
+        let rest: HashSet<Arc<str>> = entries
+            .iter()
+            .filter(|e| !self.names.contains(&e.name))
+            .map(|e| Arc::clone(&e.name))
+            .collect();
+        self.names = rest;
         self.bump_revision();
     }
 
@@ -424,6 +444,27 @@ mod tests {
         sel.remove_names(&[Arc::from("gone")]);
         sel.retain_existing(&list);
         assert_eq!(sel.revision(), before);
+    }
+
+    /// Invert selection: what was selected isn't, the rest is, and a name the list no longer
+    /// has drops out.
+    #[test]
+    fn invert_swaps_selected_and_unselected() {
+        let list = entries(&["a", "b", "c", "d"]);
+        let mut sel = Selection::default();
+        sel.select_only(&list, 1);
+        sel.toggle(&list, 3);
+        sel.names.insert("gone".into());
+        let before = sel.revision();
+        sel.invert(&list);
+        assert_eq!(selected(&sel, &list), ["a", "c"]);
+        assert!(!sel.contains("gone"));
+        assert_ne!(sel.revision(), before);
+        sel.invert(&list);
+        assert_eq!(selected(&sel, &list), ["b", "d"]);
+        sel.clear();
+        sel.invert(&list);
+        assert_eq!(sel.len(), 4);
     }
 
     #[test]

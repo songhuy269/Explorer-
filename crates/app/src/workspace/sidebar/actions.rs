@@ -9,9 +9,19 @@ use rust_i18n::t;
 
 use super::{Sidebar, SidebarAction, SidebarEvent};
 use crate::explorer::Explorer;
-use crate::settings::{SettingsStore, SidebarSection};
+use crate::settings::SettingsStore;
 use crate::shell::PlaceKind;
 use crate::workspace::Workspace;
+
+/// What is said once `name` is ejected. A disc drive stays in place with its tray open, so
+/// "safe to remove" (the words for a USB drive) would be wrong (#1997).
+fn eject_done_notice(optical: bool, name: &str) -> String {
+    if optical {
+        t!("eject.disc_done", name = name).into_owned()
+    } else {
+        t!("eject.done", name = name).into_owned()
+    }
+}
 
 impl Workspace {
     /// Does what the sidebar asked.
@@ -49,9 +59,17 @@ impl Workspace {
                 } else {
                     self.tree_menu(path, *depth, cx)
                 };
-                self.open_sidebar_menu(*position, menu, cx);
+                self.open_folder_menu(*position, menu, false, window, cx);
             }
         }
+    }
+
+    /// Opens a file with its program, on a background thread, and remembers it for search: a
+    /// recent file on Home, a favorite file in the sidebar (#348). The shown tab says why when it
+    /// can't be opened.
+    pub(in crate::workspace) fn open_with_shell(&self, path: PathBuf, cx: &mut Context<Self>) {
+        self.active_view()
+            .update(cx, |e, cx| e.open_file_elsewhere(path, cx));
     }
 
     /// Removes a saved remote location, and its saved password unless another saved location
@@ -83,15 +101,12 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        // "Show hidden items ›" and the way back from it change the open menu, which stays.
-        if let SidebarAction::Layout(layout) = &action
-            && layout.stays_open()
-        {
-            self.open_menu_level(layout, cx);
-            return;
-        }
+        // Before the action, which may put the keyboard somewhere.
+        self.close_sub_menu(window, cx);
         self.menu = None;
         match action {
+            // Its row opens a submenu (`submenu.rs`).
+            SidebarAction::MoreOptions(_) => {}
             SidebarAction::ShelfToHere { .. }
             | SidebarAction::ShelfClear
             | SidebarAction::ShelfRemove(_)
@@ -105,30 +120,18 @@ impl Workspace {
             SidebarAction::RestoreAllRecycled => {
                 self.ask_recycle_whole(crate::recycle_bin::Job::Restore, window, cx);
             }
-            SidebarAction::SetRecyclePinned(pinned) => {
-                Self::set_recycle_pinned(pinned, cx);
-                if pinned {
-                    // Back among the favorites: they show, so it does (#308).
-                    Self::show_section(SidebarSection::Favorites, true, cx);
-                } else {
-                    // Off the sidebar it is still a click away, on Home among the drives (#31).
-                    self.active_view().update(cx, |e, cx| {
-                        e.notice.text = Some(t!("sidebar.recycle_on_home").into_owned());
-                        cx.notify();
-                    });
-                }
-            }
             SidebarAction::SetSidebarPeek(on) => Self::set_sidebar_peek(on, cx),
             SidebarAction::Layout(layout) => self.run_layout_action(layout, window, cx),
-            SidebarAction::ToggleFollow(on) => self.set_follow(!on, cx),
-            SidebarAction::OpenFile(path) => {
-                crate::search_history::SearchHistory::record(&path, false, cx);
-                let shell = Arc::clone(&self.services.shell);
-                crate::explorer::spawn_thread("home-open", move || {
-                    if let Err(err) = shell.open(&path, None) {
-                        log::info!("cannot open {}: {err}", path.display());
-                    }
+            SidebarAction::HideHomePart(part) => {
+                crate::settings::SettingsStore::global(cx).update(cx, |s, cx| {
+                    s.update(move |st| st.set_home_shows(part, false), cx);
                 });
+            }
+            SidebarAction::HomeSettings => self.open_settings_for_home(window, cx),
+            SidebarAction::ToggleFollow(on) => self.set_follow(!on, cx),
+            SidebarAction::OpenFile(path) => self.open_with_shell(path, cx),
+            SidebarAction::OpenAsFolder(folder) => {
+                self.run_home_event(&crate::home::HomeEvent::OpenFolder(folder), window, cx);
             }
             SidebarAction::RevealFile(path) => {
                 self.run_home_event(&crate::home::HomeEvent::Reveal(path), window, cx);
@@ -136,10 +139,27 @@ impl Workspace {
             SidebarAction::RemoveRecent(path) => {
                 self.remove_recent_on_home(&path, cx);
             }
+            // As the file list's menu writes it: in the style set in Settings › Context menu.
             SidebarAction::CopyPath(path) => {
-                let shell = Arc::clone(&self.services.shell);
-                crate::explorer::spawn_thread("copy-path", move || {
-                    let _ = shell.set_clipboard_text(&path.display().to_string());
+                self.active_view().read(cx).copy_paths(&[(path, true)], cx);
+            }
+            SidebarAction::CopyItem(path) => {
+                self.active_view()
+                    .update(cx, |e, cx| e.put_paths_on_clipboard(vec![path], cx));
+            }
+            SidebarAction::CutItem(path) => {
+                self.active_view()
+                    .update(cx, |e, cx| e.cut_folder(path, cx));
+            }
+            SidebarAction::PasteInto(path) => {
+                self.active_view()
+                    .update(cx, |e, cx| e.paste_into(path, cx));
+            }
+            SidebarAction::RenameFolder(path) => self.start_folder_rename(&path, window, cx),
+            // Asked about, recycled and undone as the list's Delete is.
+            SidebarAction::DeleteFolder { path, forever } => {
+                self.active_view().update(cx, |e, cx| {
+                    e.delete_dropped(vec![path], !forever, window, cx);
                 });
             }
             SidebarAction::Properties(path, folder) => {
@@ -147,47 +167,67 @@ impl Workspace {
                     .update(cx, |e, cx| e.open_properties(vec![(path, folder)], cx));
             }
             SidebarAction::OpenTerminal(path) => {
-                let shell = Arc::clone(&self.services.shell);
-                crate::explorer::spawn_thread("terminal", move || {
-                    if let Err(e) = shell.open_terminal(&path) {
-                        log::info!("terminal at {}: {e}", path.display());
-                    }
-                });
+                self.active_view().read(cx).open_terminal(&[(path, true)]);
             }
             SidebarAction::OpenInExplorer(path) => {
-                let shell = Arc::clone(&self.services.shell);
-                crate::explorer::spawn_thread("reveal", move || {
-                    let _ = shell.reveal_in_explorer(&path, false);
-                });
+                self.active_view()
+                    .read(cx)
+                    .ask_shell("reveal", move |shell| {
+                        shell
+                            .reveal_in_explorer(&path, false)
+                            .map_err(|e| t!("error.reveal_failed", error = e).into_owned())
+                    });
             }
             SidebarAction::FormatDrive(path) => {
-                let shell = Arc::clone(&self.services.shell);
-                let owner = crate::explorer::Explorer::owner_from(window);
-                crate::explorer::spawn_thread("format", move || {
-                    if let Err(e) = shell.format_drive(&path, owner) {
-                        log::info!("format {}: {e}", path.display());
-                    }
-                });
+                let owner = Explorer::owner_from(window);
+                // Its reasons are whole sentences.
+                self.active_view()
+                    .read(cx)
+                    .ask_shell("format", move |shell| {
+                        shell.format_drive(&path, owner).map_err(|e| e.to_string())
+                    });
             }
             SidebarAction::DiskCleanup(path) => {
-                let shell = Arc::clone(&self.services.shell);
-                crate::explorer::spawn_thread("cleanup", move || {
-                    if let Err(e) = shell.disk_cleanup(&path) {
-                        log::info!("disk cleanup {}: {e}", path.display());
-                    }
-                });
+                self.active_view()
+                    .read(cx)
+                    .ask_shell("cleanup", move |shell| {
+                        shell.disk_cleanup(&path).map_err(|e| {
+                            let name = t!("menu.disk_cleanup");
+                            t!("error.open_failed", name = name, error = e).into_owned()
+                        })
+                    });
             }
             SidebarAction::OpenInNewTab(path) => {
                 let at = self.tabs.len();
-                self.open_folder_tab(path, at, true, window, cx);
+                let front = crate::explorer::MENU_NEW_TAB_IN_FRONT;
+                self.open_folder_tab(path, at, front, window, cx);
+            }
+            SidebarAction::OpenInNewWindow(path) => crate::instance::open_new_window(Some(path)),
+            SidebarAction::OpenInSplit(path) => {
+                let tab_ix = self.active;
+                let from_pane = self.tabs[tab_ix].active_pane;
+                self.open_in_split(tab_ix, from_pane, path, window, cx);
             }
             SidebarAction::TogglePin(path) => {
                 let places = Arc::clone(&self.active_view().read(cx).places);
+                // Taken off: with Undo on the toast, as a drag off the sidebar does, so a
+                // favorite removed by mistake comes back in a click.
+                let pinned = crate::quick_access::is_favorite(
+                    &SettingsStore::global(cx).read(cx).settings,
+                    &path,
+                    &places,
+                );
                 let mut went = None;
-                SettingsStore::global(cx).update(cx, |s, cx| {
-                    s.update(|st| went = st.toggle_pin(&path, &places), cx);
-                });
-                if went == Some(crate::settings::PinPlace::List) {
+                if pinned {
+                    self.remove_favorite(&path, cx);
+                } else {
+                    SettingsStore::global(cx).update(cx, |s, cx| {
+                        s.update(|st| went = st.toggle_pin(&path, &places), cx);
+                    });
+                }
+                if went == Some(crate::settings::PinPlace::AsList) {
+                    crate::workspace::flash_pin(path);
+                } else if went == Some(crate::settings::PinPlace::List) {
                     crate::workspace::flash_pin(path);
                     self.active_view().update(cx, |e, cx| {
                         e.notice.text = Some(t!("sidebar.pinned_to_list").into_owned());
@@ -195,10 +235,33 @@ impl Workspace {
                     });
                 }
             }
+            SidebarAction::TogglePinFile(path) => {
+                let settings = &SettingsStore::global(cx).read(cx).settings;
+                if settings.is_favorite_file(&path) {
+                    // With Undo on the toast, as for a folder above.
+                    self.remove_favorite(&path, cx);
+                } else {
+                    SettingsStore::global(cx).update(cx, |s, cx| {
+                        s.update(
+                            |st| {
+                                st.pin_file(&path);
+                            },
+                            cx,
+                        );
+                    });
+                    crate::workspace::flash_pin(path);
+                }
+            }
             SidebarAction::MoveToList(path) => {
                 let places = Arc::clone(&self.active_view().read(cx).places);
                 SettingsStore::global(cx).update(cx, |s, cx| {
                     s.update(|st| st.move_to_list(&path, &places), cx);
+                });
+            }
+            SidebarAction::FavoritesAsList(on) => {
+                let places = Arc::clone(&self.active_view().read(cx).places);
+                SettingsStore::global(cx).update(cx, |s, cx| {
+                    s.update(|st| st.set_favorites_in_list(!on, &places), cx);
                 });
             }
             SidebarAction::MoveToTiles(path) => {
@@ -257,12 +320,11 @@ impl Workspace {
                 self.open_command_palette(&super::super::OpenCommandPalette, window, cx);
             }
             SidebarAction::TabsToSide => {
-                SettingsStore::global(cx).update(cx, |s, cx| {
-                    s.update(
-                        |st| st.tab_layout = crate::settings::TabLayout::Vertical,
-                        cx,
-                    );
-                });
+                super::tabs::set_tab_layout(
+                    crate::settings::TabLayout::Vertical,
+                    "the tab menu",
+                    cx,
+                );
             }
             SidebarAction::MapDrive => {
                 // Free drive letters (D to Z), derived from the drives already listed instead of asking the system.
@@ -290,10 +352,13 @@ impl Workspace {
             }
             SidebarAction::RenamePlace(path) => self.start_place_rename(&path, window, cx),
             SidebarAction::RenameFavorite(path) => self.start_favorite_rename(&path, window, cx),
-            SidebarAction::ForgetShare(share) => {
+            SidebarAction::HidePlace(path) => {
                 SettingsStore::global(cx).update(cx, |s, cx| {
-                    s.update(|st| st.forget_share(&share), cx);
+                    s.update(|st| st.set_place_hidden(&path, true), cx);
                 });
+            }
+            SidebarAction::ForgetShare(share) => {
+                SettingsStore::global(cx).update(cx, |s, cx| s.forget_share(&share, cx));
             }
             SidebarAction::ForgetRemote(url) => self.forget_remote(&url, cx),
             SidebarAction::RequireSecure(url) => {
@@ -359,7 +424,11 @@ impl Workspace {
     fn eject_drive_by(&mut self, drive: PathBuf, windows: bool, cx: &mut Context<Self>) {
         self.leave_drive(&drive, cx);
         let shell = Arc::clone(&self.active_view().read(cx).services.shell);
+        let offer_windows = shell.ejects_with_windows();
+        // Asked before the eject: it only reads the drive type, and the disc is gone afterwards.
+        let optical = shell.is_optical(&drive);
         let view = self.active_view().clone();
+        let checker = Arc::clone(&shell);
         let (tx, rx) = flume::bounded(1);
         let target = drive.clone();
         crate::explorer::spawn_thread("eject", move || {
@@ -379,44 +448,56 @@ impl Workspace {
                 .await
                 .unwrap_or(Err(crate::shell::ShellError::Unsupported));
             let name = drive.display().to_string();
-            let _ = this.update(cx, |this, cx| {
-                let busy = matches!(
-                    &result,
-                    Err(crate::shell::ShellError::Eject(
-                        crate::shell::EjectError::Busy | crate::shell::EjectError::BusyBy { .. }
-                    ))
-                );
-                let notice = match result {
-                    Ok(true) => {
-                        this.reload_all_places(cx);
-                        t!("eject.done", name = name).into_owned()
-                    }
-                    // Windows' own dialog was cancelled: nothing happened.
-                    Ok(false) => return,
-                    Err(error) => {
-                        log::info!("eject {name} failed: {error}");
-                        t!("eject.failed", name = name, error = error).into_owned()
-                    }
-                };
-                let actions = if busy && !windows {
-                    Self::eject_actions(&drive, &notice, cx)
-                } else {
-                    Vec::new()
-                };
-                view.update(cx, |v, cx| {
-                    v.notice.text = Some(notice);
-                    v.notice.actions = actions;
-                    cx.notify();
+            let _ =
+                this.update(cx, |this, cx| {
+                    let busy = matches!(
+                        &result,
+                        Err(crate::shell::ShellError::Eject(
+                            crate::shell::EjectError::Busy
+                                | crate::shell::EjectError::BusyBy { .. }
+                        ))
+                    );
+                    // Whatever the eject said: the drives are looked at again, so a drive that is
+                    // gone without a notice is not left in the lists (#2111).
+                    crate::drive_check::ejected(&checker, cx);
+                    let notice = match result {
+                        Ok(true) => {
+                            this.reload_all_places(cx);
+                            eject_done_notice(optical, &name)
+                        }
+                        // Windows' own dialog (or the administrator prompt for a mounted VHD) was
+                        // cancelled: nothing happened.
+                        Ok(false)
+                        | Err(crate::shell::ShellError::Eject(
+                            crate::shell::EjectError::StillThere,
+                        )) => return,
+                        Err(error) => {
+                            log::info!("eject {name} failed: {error}");
+                            t!("eject.failed", name = name, error = error).into_owned()
+                        }
+                    };
+                    let actions = if busy && !windows {
+                        Self::eject_actions(&drive, &notice, offer_windows, cx)
+                    } else {
+                        Vec::new()
+                    };
+                    view.update(cx, |v, cx| {
+                        v.notice.text = Some(notice);
+                        v.notice.actions = actions;
+                        cx.notify();
+                    });
                 });
-            });
         })
         .detach();
     }
 
-    /// Retry and "Eject with Windows" on the notice that `drive` is in use (`notice`).
+    /// Retry and, where the shell has an eject of its own to hand over to (`offer_windows`,
+    /// [`crate::shell::Shell::ejects_with_windows`]), "Eject with Windows" on the notice that
+    /// `drive` is in use (`notice`).
     fn eject_actions(
         drive: &std::path::Path,
         notice: &str,
+        offer_windows: bool,
         cx: &Context<Self>,
     ) -> Vec<crate::explorer::NoticeAction> {
         let action = |label: String, windows: bool| {
@@ -431,10 +512,11 @@ impl Workspace {
                 }),
             }
         };
-        vec![
-            action(t!("toast.retry").into_owned(), false),
-            action(t!("eject.with_windows").into_owned(), true),
-        ]
+        let mut actions = vec![action(t!("toast.retry").into_owned(), false)];
+        if offer_windows {
+            actions.push(action(t!("eject.with_windows").into_owned(), true));
+        }
+        actions
     }
 
     fn disconnect_drive(&mut self, drive: PathBuf, cx: &mut Context<Self>) {
@@ -492,13 +574,7 @@ impl Workspace {
         });
         cx.spawn(async move |this, cx| match rx.recv_async().await {
             Ok(Ok(true)) => {
-                let _ = this.update(cx, |this, cx| {
-                    for tab in &this.tabs {
-                        for pane in &tab.panes {
-                            pane.view.read(cx).reload_places();
-                        }
-                    }
-                });
+                let _ = this.update(cx, |this, cx| this.reload_all_places(cx));
             }
             Ok(Err(err)) => log::warn!("network drive dialog failed: {err}"),
             _ => {}
@@ -511,4 +587,19 @@ impl Workspace {
 fn on_drive(path: &Path, drive: &Path) -> bool {
     arke_core::watches::volume_key(path)
         .is_some_and(|v| arke_core::watches::volume_key(drive) == Some(v))
+}
+
+#[cfg(test)]
+mod eject_notice_tests {
+    use super::*;
+
+    #[test]
+    fn a_disc_is_said_ejected_and_a_removable_drive_safe_to_remove() {
+        let disc = eject_done_notice(true, r"D:\");
+        let usb = eject_done_notice(false, r"E:\");
+        assert_eq!(disc, t!("eject.disc_done", name = r"D:\"));
+        assert_eq!(usb, t!("eject.done", name = r"E:\"));
+        assert_ne!(disc, usb);
+        assert!(!disc.contains("safely"));
+    }
 }

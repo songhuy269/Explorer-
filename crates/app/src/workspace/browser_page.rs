@@ -177,7 +177,7 @@ pub(super) const fn app_icon(app: DockApp) -> Icon {
         DockApp::Claude | DockApp::ChatGpt | DockApp::Zalo => Icon::Feedback,
         DockApp::PowerShell => Icon::Terminal,
         DockApp::Tasks => Icon::Calendar,
-        DockApp::NotepadPp => Icon::FtText,
+        DockApp::NotepadPp => Icon::PageLine,
         DockApp::Claude2 => Icon::Feedback,
     }
 }

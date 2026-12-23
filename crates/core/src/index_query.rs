@@ -10,6 +10,7 @@
 //! | `dm:today`, `dm:yesterday`, `dm:thisweek`, `dm:thismonth`, `dm:thisyear` | modified date (local time; UI-language words also work, see `locales/core.yml`) |
 //! | `dm:7d`, `dm:24h`, `dm:2w` | last N days / hours / weeks |
 //! | `dm:2026`, `dm:2026-11`, `dm:2026-11-08`, `dm:>2026-01-01`, `dm:2026-01..2026-03` | date range |
+//! | `*.*`, `report*`, `a*b`, `??.txt` | name patterns as in File Explorer: `*` any run of characters, `?` one character, the whole name ([`Wildcard`]) |
 //! | `file:`, `folder:` | files only / folders only |
 //! | `type:image`, `type:document;video` | file type ([`TypeFilter`]; `type:folder` is folders only) |
 //! | `content:invoice`, `content:"due date"` | text inside files (this folder and subfolders only) |
@@ -22,7 +23,9 @@
 //! [`type_state`] and friends, so the typed syntax and the chips are always one model.
 
 use crate::filetype::{EXT_MAX, FileKind, ext_lowercase, kind_for_extension};
+use crate::sort::{SearchColumn, SearchSort};
 use crate::time::{civil_from_days, days_from_civil};
+use crate::wildcard::{Wildcard, has_wildcard};
 
 /// Clock for date parsing: current time and time zone (from the system in the app, fixed in tests).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -154,9 +157,112 @@ pub struct Query {
     pub types: Vec<TypeFilter>,
     /// Text to find inside files (`content:`); may be empty while still being typed.
     pub content: Option<String>,
+    /// Explorer-style name patterns (`*.*`, `a*b`, `x?`), compiled once by [`Self::parse`]; a
+    /// name must match all of them. Filters like the rest: a walk applies them as it goes.
+    pub globs: Vec<Wildcard>,
     /// How the name text matches (not part of the typed text; [`Self::parse`] gives
     /// [`NameMatch::Any`]).
     pub names: NameMatch,
+    /// Which of the matches are listed when there are more than asked for (not part of the typed
+    /// text either; [`Self::parse`] gives [`BestBy::Match`]).
+    pub best: BestBy,
+}
+
+/// Which matches a search lists when there are more than it was asked for. Results put in the order
+/// of a column have to be picked by it too: sorting the best matching ones by date afterwards
+/// leaves out newer files that match no worse.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum BestBy {
+    /// How well the name matches; without a name (filters only) the newest.
+    #[default]
+    Match,
+    /// The latest modified.
+    Newest,
+    /// The earliest modified.
+    Oldest,
+    /// The largest.
+    Largest,
+    /// The smallest.
+    Smallest,
+}
+
+impl BestBy {
+    /// Where an item comes among the matches, larger first; `None` for [`Self::Match`].
+    /// `modified` is Unix seconds.
+    #[inline]
+    pub(crate) const fn place(self, modified: u32, size: u64) -> Option<u32> {
+        match self {
+            Self::Match => None,
+            Self::Newest => Some(modified),
+            Self::Oldest => Some(u32::MAX - modified),
+            Self::Largest => Some(size_place(size)),
+            Self::Smallest => Some(u32::MAX - size_place(size)),
+        }
+    }
+
+    /// Whether the dates decide what is listed.
+    pub const fn by_date(self) -> bool {
+        matches!(self, Self::Newest | Self::Oldest)
+    }
+
+    /// Whether the sizes decide what is listed.
+    pub const fn by_size(self) -> bool {
+        matches!(self, Self::Largest | Self::Smallest)
+    }
+}
+
+/// A size in 32 bits that orders as the sizes do: the bits of a positive float grow with it. Sizes
+/// closer together than a float tells apart count as equal.
+const fn size_place(size: u64) -> u32 {
+    (size as f32).to_bits()
+}
+
+impl From<Option<SearchSort>> for BestBy {
+    /// What to pick for results in the order of `sort`. Names and folders have no value to pick
+    /// by in passing, so those order the best matches.
+    fn from(sort: Option<SearchSort>) -> Self {
+        match sort {
+            Some(SearchSort {
+                column: SearchColumn::Modified,
+                ascending,
+            }) => {
+                if ascending {
+                    Self::Oldest
+                } else {
+                    Self::Newest
+                }
+            }
+            Some(SearchSort {
+                column: SearchColumn::Size,
+                ascending,
+            }) => {
+                if ascending {
+                    Self::Smallest
+                } else {
+                    Self::Largest
+                }
+            }
+            _ => Self::Match,
+        }
+    }
+}
+
+/// What a query wants beside its text: how names match, and which matches when there are too many.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Wanted {
+    /// See [`Query::names`].
+    pub names: NameMatch,
+    /// See [`Query::best`].
+    pub best: BestBy,
+}
+
+impl From<NameMatch> for Wanted {
+    fn from(names: NameMatch) -> Self {
+        Self {
+            names,
+            best: BestBy::Match,
+        }
+    }
 }
 
 /// How a search matches the name text (#396). Searches list the names that have the text as
@@ -164,7 +270,7 @@ pub struct Query {
 /// are looked for only when asked, or when nothing matches as typed.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum NameMatch {
-    /// Fuzzy, exact matches included (the filter of this folder and Ctrl+T).
+    /// Fuzzy, exact matches included (Ctrl+T).
     #[default]
     Any,
     /// As typed: every term appears in the name as it was typed.
@@ -194,14 +300,15 @@ impl Query {
         q
     }
 
-    /// Whether any filter (extension, size, date, kind, type) is set. Content search
-    /// (`content:`) is not one of them; see [`Self::content_needle`].
+    /// Whether any filter (extension, size, date, kind, type, wildcard name) is set. Content
+    /// search (`content:`) is not one of them; see [`Self::content_needle`].
     pub const fn has_filters(&self) -> bool {
         !self.ext.is_empty()
             || self.size.is_some()
             || self.modified.is_some()
             || self.kind.is_some()
             || !self.types.is_empty()
+            || !self.globs.is_empty()
     }
 
     /// Text to search for inside files: `content:` with something after it.
@@ -221,6 +328,7 @@ impl Query {
             && self.modified == other.modified
             && self.kind == other.kind
             && self.types == other.types
+            && self.globs == other.globs
             && self.content_needle() == other.content_needle()
     }
 
@@ -231,6 +339,9 @@ impl Query {
             Some(Kind::File) if is_dir => return false,
             Some(Kind::Folder) if !is_dir => return false,
             _ => {}
+        }
+        if !self.globs.iter().all(|g| g.is_match(name)) {
+            return false;
         }
         if !self.ext.is_empty() {
             let ext = match name.rfind('.') {
@@ -265,6 +376,12 @@ impl Query {
             && !ext.contains(['*', '?', '.', '\\', '/'])
         {
             self.ext.push(ext.to_lowercase());
+            return true;
+        }
+        // Other wildcard names as File Explorer has them (`*.*`, `report*`, `a*b`, `??.txt`),
+        // not paths, quoted terms or `key:value` terms.
+        if has_wildcard(token) && !token.contains([':', '\\', '/', '"']) {
+            self.globs.push(Wildcard::new(token));
             return true;
         }
         let Some((key, value)) = token.split_once(':') else {
@@ -366,7 +483,8 @@ pub enum Facet {
 /// The facet of one term, `None` for name text (anything not recognized as a filter).
 fn facet_of(token: &str) -> Option<Facet> {
     let mut q = Query::default();
-    if !q.apply_filter(token, Clock::default()) {
+    if !q.apply_filter(token, Clock::default()) || !q.globs.is_empty() {
+        // A wildcard name has no chip: it stays in the text, where it is typed.
         return None;
     }
     Some(if q.size.is_some() {
@@ -901,6 +1019,45 @@ mod tests {
         assert_eq!(
             civil_from_days((tw().now + tw().utc_offset).div_euclid(DAY)),
             (2026, 11, 8)
+        );
+    }
+
+    /// #1254: File Explorer wildcards are name filters, not fuzzy text.
+    #[test]
+    fn wildcard_names_are_filters() {
+        let q = Query::parse("*.*", tw());
+        assert!(q.text.is_empty() && q.ext.is_empty());
+        assert!(q.has_filters() && !q.is_empty());
+        assert!(q.accepts("README", false, 1, 0));
+        assert!(q.accepts("src", true, 0, 0));
+
+        // `*.png` stays an extension match.
+        let q = Query::parse("*.png", tw());
+        assert_eq!(q.ext, ["png"]);
+        assert!(q.globs.is_empty());
+
+        let q = Query::parse("a* ??.txt", tw());
+        assert_eq!(q.globs.len(), 2);
+        assert!(q.accepts("ab.txt", false, 1, 0));
+        assert!(!q.accepts("axb", false, 1, 0), "the second pattern fails");
+        assert!(!q.accepts("xb.txt", false, 1, 0), "the first fails");
+        assert!(!q.accepts("a.txt", false, 1, 0), "`??` is two characters");
+        let q = Query::parse("report* ext:docx foo", tw());
+        assert_eq!(q.text, "foo");
+        assert!(q.accepts("Report_1.docx", false, 1, 0));
+        assert!(!q.accepts("my report.docx", false, 1, 0));
+        assert!(!q.accepts("Report_1.txt", false, 1, 0));
+
+        // Paths, quoted terms and `key:value` terms are left alone.
+        assert_eq!(Query::parse(r"docs\a*", tw()).text, r"docs\a*");
+        assert_eq!(Query::parse("foo:b*", tw()).text, "foo:b*");
+        assert!(Query::parse(r#""a*b""#, tw()).globs.is_empty());
+        // Changing the pattern changes the filters (a walk restarts).
+        assert!(!Query::parse("a*", tw()).same_filters(&Query::parse("b*", tw())));
+        // No chip for a pattern: it stays in the text.
+        assert_eq!(
+            take_conditions("*.* foo", false),
+            (vec![], "*.* foo".into())
         );
     }
 

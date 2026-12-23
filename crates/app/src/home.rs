@@ -4,6 +4,10 @@
 //! Recent files load in the background from the shortcut targets without touching the targets, so
 //! network files can't stall it.
 //!
+//! Each of those parts can be hidden in Settings (`HomePart`, #1551): a hidden one builds no
+//! cards, reads nothing and has no keyboard stops. With all of them hidden the page says so and
+//! offers the setting.
+//!
 //! The keyboard (#322), as on File Explorer's Home: Tab brings it to the page and a ring shows
 //! the picked card, or the first one. The arrow keys move between the cards of a section (Up and
 //! Down go on into the next section at its edge), Home and End to the first and last card, Enter
@@ -28,18 +32,18 @@ use gpui::{
 };
 use rust_i18n::t;
 
-use arke_core::filetype::kind_for_extension;
 use arke_core::format::format_size;
 
 use crate::a11y::A11yExt as _;
 use crate::assets::Icon;
 use crate::explorer::drop_policy::Role;
+use crate::explorer::enter::{as_folder, opens_here};
 use crate::explorer::scope::Scope;
-use crate::explorer::{DropPlace, TakesDrops as _, kind_icon, spawn_thread};
+use crate::explorer::{DropPlace, TakesDrops as _, path_icon, shown_file_name, spawn_thread};
 use crate::key_reorder::KeyMove;
 use crate::page_filter::{FilterPage, FilterTarget, SearchBox, SearchBoxEvent};
 use crate::press_guard::is_double_click;
-use crate::settings::{SettingsStore, SidebarSection};
+use crate::settings::{HomePart, SettingsStore};
 use crate::shell::{Place, PlaceKind, Shell};
 use crate::text_input::TextInput;
 use crate::theme::{self, UiFont as _};
@@ -113,11 +117,14 @@ enum Open {
     File(PathBuf),
 }
 
-/// The menu Shift+F10 opens on a spot: its right click's.
-#[derive(Clone, Copy)]
-enum MenuOf {
+/// What a spot's menu is of.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum MenuOf {
+    /// A favorite: the same menu as its tile in the sidebar.
     Favorite,
+    /// A drive or a network place, as in the sidebar.
     Place,
+    /// A recent file.
     File,
 }
 
@@ -234,7 +241,7 @@ fn reveal_card(scroll: &ScrollHandle, card: Bounds<Pixels>, window: &mut Window)
     let y = (offset.y + shift).min(px(0.)).max(-scroll.max_offset().y);
     scroll.set_offset(point(offset.x, y));
     // This runs while the window draws: the next frame shows the page at its new place.
-    window.on_next_frame(|window, _| window.refresh());
+    crate::redraw::after_this_frame(window);
 }
 
 /// Recent files listed: enough to find today's work, few enough to stay a list and not a log.
@@ -278,6 +285,16 @@ const fn recent_click_opens(single_click: bool, click_count: usize) -> bool {
     single_click || is_double_click(click_count)
 }
 
+/// The pointer over a recent file or a card: a hand where one click opens it, otherwise the arrow
+/// the file list has (#1448).
+fn card_cursor() -> gpui::CursorStyle {
+    if crate::prefs::single_click() {
+        gpui::CursorStyle::PointingHand
+    } else {
+        gpui::CursorStyle::Arrow
+    }
+}
+
 /// A card's background: the picked one wears the accent wash of a selected file row.
 fn card_bg(selected: bool) -> gpui::Rgba {
     if selected {
@@ -303,15 +320,17 @@ fn usage_bar(used: f32) -> gpui::Div {
         )
 }
 
+/// The free and total bytes of a drive, once known.
+type Space = Option<(u64, u64)>;
+
 /// The space of a place that has a card among the drives (`Some(None)`: no space known), or `None`
 /// when it has none: mapped drives are shown with the network, unless that is hidden.
-#[expect(
-    clippy::option_option,
-    reason = "whether the place has a card, then whether its space is known"
-)]
-fn drive_card_space(place: &Place, network_hidden: bool) -> Option<Option<(u64, u64)>> {
+fn drive_card_space(place: &Place, network_hidden: bool) -> Option<Space> {
     match place.kind {
         PlaceKind::Drive { remote, space } if !remote || network_hidden => Some(space),
+        // Phones are listed among the drives as This PC lists them (#1713); a device reports no
+        // free space to the list.
+        PlaceKind::Phone => Some(None),
         _ => None,
     }
 }
@@ -340,19 +359,17 @@ pub(crate) enum HomeEvent {
     Reveal(PathBuf),
     /// Open the Recycle Bin page (listed here only while it is unpinned from the sidebar).
     OpenRecycle,
-    /// Right click on a drive or network card: the workspace opens its menu, as in the sidebar.
-    PlaceMenu {
+    /// Right click on a card or a recent file, or (`by_key`) Shift+F10 on it: the workspace opens
+    /// its menu.
+    Menu {
+        of: MenuOf,
         path: PathBuf,
         position: gpui::Point<gpui::Pixels>,
+        by_key: bool,
     },
-    /// Right click on a favorite: the same menu as its tile in the sidebar.
-    FavoriteMenu {
-        path: PathBuf,
-        position: gpui::Point<gpui::Pixels>,
-    },
-    /// Right click on a recent file: open it, go to it, copy its path, its properties.
-    FileMenu {
-        path: PathBuf,
+    /// Right click on a part's heading: the menu that hides it.
+    PartMenu {
+        part: HomePart,
         position: gpui::Point<gpui::Pixels>,
     },
     /// F2 on a favorite: its rename box, as Rename in its menu opens (#795).
@@ -362,6 +379,8 @@ pub(crate) enum HomeEvent {
     MoveFavorite { path: PathBuf, to: usize },
     /// Something was typed in Home's search box: the tab searches `scope` for it (#559).
     Search { scope: Scope, text: String },
+    /// The page with every part hidden asks for the setting that shows them (#1551).
+    OpenSettings,
 }
 
 /// How much bigger a dragged card is drawn under the pointer: lifted off the grid, as the
@@ -400,7 +419,8 @@ impl Render for CardPreview {
             .ui_font()
             .text_size(theme::fs_13() * lift)
             .text_color(theme::text())
-            .child(crate::assets::tinted(
+            .child(crate::assets::place_visual(
+                &self.card.path,
                 self.card.icon,
                 card_icon() * lift,
                 theme::text_muted(),
@@ -443,10 +463,17 @@ fn card_label(label: CardName) -> AnyElement {
     }
 }
 
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "independent facts about the page as drawn last, not one state"
+)]
 pub(crate) struct HomePage {
     shell: Arc<dyn Shell>,
     /// `None` while loading
     recent: Option<Vec<RecentFile>>,
+    /// How many changes of Windows' recent files the watch had seen when they were last read
+    /// (`recent_watch::files_seen`); `None` when not watched.
+    recent_seen: Option<u64>,
     /// File Explorer's "Show recently used files" is on; off hides the recent section.
     show_recent: bool,
     /// The sidebar's places, shared with the pane they come from (see `Explorer::places`).
@@ -501,6 +528,8 @@ pub(crate) struct HomePage {
     /// Where the favorite card under the ring was just moved with the keyboard, as screen
     /// readers are told it ("2 of 6", #836), until the ring moves.
     said: Option<String>,
+    /// Every part is hidden (as of the last frame): the page says so and offers the setting.
+    nothing_shown: bool,
 }
 
 impl EventEmitter<HomeEvent> for HomePage {}
@@ -518,7 +547,7 @@ impl FilterPage for HomePage {
         )
     }
 
-    fn search_placeholder(&self) -> SharedString {
+    fn search_placeholder(&self, _: &App) -> SharedString {
         t!("filter.computer_placeholder").into_owned().into()
     }
 
@@ -632,6 +661,7 @@ impl HomePage {
         let mut this = Self {
             shell,
             recent: None,
+            recent_seen: None,
             show_recent: true,
             places,
             favorites,
@@ -656,6 +686,7 @@ impl HomePage {
             drop_tab: None,
             cards_origin: None,
             said: None,
+            nothing_shown: false,
         };
         this.reload(cx);
         this
@@ -707,13 +738,29 @@ impl HomePage {
         }
     }
 
-    /// Reload recent files (when the home page opens or Arke regains focus).
+    /// Reloads the recent files when Windows' list changed since this page read it, or when that
+    /// isn't known (no watch, `recent_watch.rs`): Arke came in front again.
+    pub(crate) fn reload_if_changed(&mut self, cx: &mut Context<Self>) {
+        let now = crate::recent_watch::files_seen(cx);
+        if now.is_none() || now != self.recent_seen {
+            self.reload(cx);
+        }
+    }
+
+    /// Reload recent files (when the home page opens, or the list changed).
     pub(crate) fn reload(&mut self, cx: &mut Context<Self>) {
+        // Changes from here on are new to this read.
+        self.recent_seen = crate::recent_watch::files_seen(cx);
         let shell = Arc::clone(&self.shell);
+        // Hidden in Settings (#710 #1021): the list isn't read either.
+        let wanted = SettingsStore::global(cx)
+            .read(cx)
+            .settings
+            .home_shows(HomePart::Recent);
         let (tx, rx) = flume::bounded::<(bool, Vec<RecentFile>)>(1);
         spawn_thread("home-recent", move || {
             // Off in Windows: the list isn't even read.
-            let enabled = shell.recent_files_enabled();
+            let enabled = wanted && shell.recent_files_enabled();
             let files = if enabled {
                 shell.recent_files(RECENT_MAX)
             } else {
@@ -844,10 +891,28 @@ impl HomePage {
         }
     }
 
-    fn open_file(&self, path: PathBuf, cx: &mut App) {
+    /// Opens a recent file in its program, or as a folder when it is an archive Arke goes into.
+    fn open_file(&self, path: PathBuf, cx: &mut Context<Self>) {
         crate::search_history::SearchHistory::record(&path, false, cx);
         let shell = Arc::clone(&self.shell);
+        let archive = as_folder(&path);
+        let (tx, rx) = flume::bounded(1);
+        if archive.is_some() {
+            cx.spawn(async move |this, cx| {
+                // No answer: a program has it.
+                if let Ok(folder) = rx.recv_async().await {
+                    let _ = this.update(cx, |_, cx| cx.emit(HomeEvent::OpenFolder(folder)));
+                }
+            })
+            .detach();
+        }
         spawn_thread("home-open", move || {
+            if let Some(folder) = archive
+                && opens_here(&*shell, &path)
+            {
+                let _ = tx.send(folder);
+                return;
+            }
             if let Err(err) = shell.open(&path, None) {
                 log::info!("home cannot open {}: {err}", path.display());
             }
@@ -855,10 +920,24 @@ impl HomePage {
     }
 
     /// Section heading, the same for every section: a heading screen readers can jump to, as
-    /// Settings' are.
-    fn section(title: impl Into<SharedString>) -> impl IntoElement {
+    /// Settings' are. A right click on it offers to hide `part`.
+    fn section(
+        title: impl Into<SharedString>,
+        part: HomePart,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let title = title.into();
         div()
+            .debug_selector(move || format!("home-section-{}", part.key()))
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |_, e: &MouseDownEvent, _, cx| {
+                    cx.emit(HomeEvent::PartMenu {
+                        part,
+                        position: e.position,
+                    });
+                }),
+            )
             .id(SharedString::from(format!("home-section {title}")))
             .a11y(gpui::Role::Heading, title.clone())
             .aria_level(2)
@@ -868,6 +947,40 @@ impl HomePage {
             .text_size(theme::fs_15())
             .font_weight(theme::FW_STRONG)
             .child(title)
+    }
+
+    /// The page while every part is hidden (#1551): one line and the way to the setting, as the
+    /// folder list's empty states.
+    fn render_nothing(cx: &mut Context<Self>) -> AnyElement {
+        div()
+            .py(theme::s_32())
+            .flex()
+            .flex_col()
+            .items_center()
+            .gap(theme::s_8())
+            .child(crate::assets::tinted(
+                Icon::KfHome,
+                theme::icon_empty(),
+                theme::text_subtle(),
+            ))
+            .child(
+                div()
+                    .text_size(theme::fs_15())
+                    .text_color(theme::text_muted())
+                    .child(t!("home.nothing_shown").into_owned()),
+            )
+            .child(
+                div().mt(theme::s_8()).child(
+                    crate::components::Button::new(
+                        "home-open-settings",
+                        t!("cmd.open_settings").into_owned(),
+                    )
+                    .on_click(cx.listener(|_, _: &ClickEvent, _, cx| {
+                        cx.emit(HomeEvent::OpenSettings);
+                    })),
+                ),
+            )
+            .into_any_element()
     }
 
     fn time_label(&self, used: SystemTime) -> String {
@@ -901,19 +1014,13 @@ impl HomePage {
         if recent.is_empty() {
             return note(t!("home.no_recent").into_owned());
         }
+        let show_ext = SettingsStore::global(cx).read(cx).settings.show_extensions;
         let rows = recent.iter().enumerate().map(|(ix, file)| {
-            let name = file
-                .path
-                .file_name()
-                .map_or_default(|n| n.to_string_lossy().into_owned());
+            let name = shown_file_name(&file.path, show_ext);
             let folder = file
                 .path
                 .parent()
                 .map_or_default(|p| short_folder(p, &self.named_places()));
-            let ext = file
-                .path
-                .extension()
-                .map_or_default(|e| e.to_string_lossy().to_lowercase());
             let open = file.path.clone();
             let reveal = file.path.clone();
             let menu_path = file.path.clone();
@@ -921,6 +1028,7 @@ impl HomePage {
             let group = SharedString::from(format!("home-recent-{ix}"));
             let row = div()
                 .id(("home-recent", ix))
+                .debug_selector(|| format!("home-recent {name}"))
                 .a11y_lazy(gpui::Role::Button, || {
                     crate::a11y::item_label(&name, &[folder.as_str()])
                 })
@@ -931,12 +1039,12 @@ impl HomePage {
                 .items_center()
                 .gap(theme::s_12())
                 .when(ix > 0, |d| d.border_t_1().border_color(theme::line()))
-                .cursor_pointer()
+                .cursor(card_cursor())
                 .when(self.selected_recent.as_ref() == Some(&file.path), |d| {
                     d.bg(theme::selection())
                 })
                 .hover(|s| s.bg(theme::wash()))
-                .child(kind_icon(kind_for_extension(&ext), theme::icon()))
+                .child(path_icon(&file.path, theme::icon()))
                 .child(
                     div()
                         .flex_1()
@@ -1017,9 +1125,11 @@ impl HomePage {
                 .on_mouse_down(
                     MouseButton::Right,
                     cx.listener(move |_, e: &MouseDownEvent, _, cx| {
-                        cx.emit(HomeEvent::FileMenu {
+                        cx.emit(HomeEvent::Menu {
+                            of: MenuOf::File,
                             path: menu_path.clone(),
                             position: e.position,
+                            by_key: false,
                         });
                     }),
                 );
@@ -1156,7 +1266,6 @@ impl HomePage {
             .bg(card_bg(selected))
             .border_1()
             .border_color(theme::line())
-            .cursor_pointer()
             .when(!selected, |d| d.hover(|s| s.bg(theme::wash())))
             .child(match self.favorite_images.get(path) {
                 // The folder's own icon from its desktop.ini, in its own colors.
@@ -1165,7 +1274,7 @@ impl HomePage {
                     .flex_none()
                     .object_fit(gpui::ObjectFit::Contain)
                     .into_any_element(),
-                None => crate::assets::tinted(icon, card_icon(), theme::text_muted()),
+                None => crate::assets::place_visual(path, icon, card_icon(), theme::text_muted()),
             })
             .child(
                 div()
@@ -1200,9 +1309,11 @@ impl HomePage {
         .on_mouse_down(
             MouseButton::Right,
             cx.listener(move |_, e: &MouseDownEvent, _, cx| {
-                cx.emit(HomeEvent::FavoriteMenu {
+                cx.emit(HomeEvent::Menu {
+                    of: MenuOf::Favorite,
                     path: menu_path.clone(),
                     position: e.position,
+                    by_key: false,
                 });
             }),
         );
@@ -1218,7 +1329,9 @@ impl HomePage {
             },
             cx,
         );
-        self.quick_cell(ix, crate::reorder::draggable(card, dragged), drag, cx)
+        // The cursor says how the card opens, over the hand of what drags to reorder.
+        let card = crate::reorder::draggable(card, dragged).cursor(card_cursor());
+        self.quick_cell(ix, card, drag, cx)
     }
 
     /// The cell a favorite card sits in, which is what is dragged to reorder the favorites.
@@ -1308,6 +1421,16 @@ impl HomePage {
                 1. - free as f32 / total as f32
             }
         });
+        // A locked BitLocker drive wears a lock (#623).
+        let visual = match (&menu_path, icon) {
+            (Some(root), Icon::Drive) => {
+                crate::assets::drive_icon(icon, card_icon(), theme::text_muted(), root)
+            }
+            (Some(path), _) => {
+                crate::assets::place_visual(path, icon, card_icon(), theme::text_muted())
+            }
+            (None, _) => crate::assets::tinted(icon, card_icon(), theme::text_muted()),
+        };
         let card = div()
             .id(id)
             .a11y_lazy(gpui::Role::Button, || {
@@ -1323,13 +1446,9 @@ impl HomePage {
             .bg(card_bg(selected))
             .border_1()
             .border_color(theme::line())
-            .cursor_pointer()
+            .cursor(card_cursor())
             .when(!selected, |d| d.hover(|s| s.bg(theme::wash())))
-            .child(crate::assets::tinted(
-                icon,
-                card_icon(),
-                theme::text_muted(),
-            ))
+            .child(visual)
             .child(
                 div()
                     .flex_1()
@@ -1353,9 +1472,11 @@ impl HomePage {
                 el.on_mouse_down(
                     MouseButton::Right,
                     cx.listener(move |_, e: &MouseDownEvent, _, cx| {
-                        cx.emit(HomeEvent::PlaceMenu {
+                        cx.emit(HomeEvent::Menu {
+                            of: MenuOf::Place,
                             path: path.clone(),
                             position: e.position,
+                            by_key: false,
                         });
                     }),
                 )
@@ -1617,10 +1738,11 @@ impl HomePage {
     /// root (#878): its card is the picked one, scrolled into view, and the page reports it as
     /// the focused item to screen readers. Nothing happens when the drive has no card.
     pub(crate) fn pick_drive(&mut self, root: &Path, cx: &mut Context<Self>) {
-        let network_hidden = SettingsStore::global(cx)
-            .read(cx)
-            .settings
-            .is_hidden(SidebarSection::Network);
+        let settings = &SettingsStore::global(cx).read(cx).settings;
+        let network_hidden = !settings.home_shows(HomePart::Network);
+        if !settings.home_shows(HomePart::Drives) {
+            return;
+        }
         let Some(ix) = self
             .places
             .iter()
@@ -1675,6 +1797,11 @@ impl HomePage {
     /// Enter opens the card, with "Single click to open" on or off: that is about the mouse.
     fn home_open(&mut self, _: &HomeOpen, _: &mut Window, cx: &mut Context<Self>) {
         let Some(ix) = self.acting_ix() else {
+            // Nothing to open while every part is hidden: Enter goes to the setting instead.
+            if self.nothing_shown {
+                cx.emit(HomeEvent::OpenSettings);
+                return;
+            }
             self.move_cursor(Move::First, cx);
             return;
         };
@@ -1702,11 +1829,11 @@ impl HomePage {
         };
         self.pick(&spot);
         cx.notify();
-        let position = at.center();
-        cx.emit(match of {
-            MenuOf::Favorite => HomeEvent::FavoriteMenu { path, position },
-            MenuOf::Place => HomeEvent::PlaceMenu { path, position },
-            MenuOf::File => HomeEvent::FileMenu { path, position },
+        cx.emit(HomeEvent::Menu {
+            of,
+            path,
+            position: at.center(),
+            by_key: true,
         });
     }
 
@@ -1751,39 +1878,52 @@ impl Render for HomePage {
             self.reveal.set(true);
         }
         self.spots.borrow_mut().clear();
-        // Favorites hidden in the sidebar (#323) are hidden here too (#539); collapsed is not.
-        let favorites_hidden = SettingsStore::global(cx)
-            .read(cx)
-            .settings
-            .is_hidden(SidebarSection::Favorites);
-        let quick: Vec<AnyElement> = if favorites_hidden {
-            Vec::new()
-        } else {
+        // The recent files, unless Windows' own list is off or Settings hides them (#710 #1021).
+        // Each part can be taken off Home (#1551); favorites and network hidden in the sidebar
+        // (#323) are hidden here too (#539, #584), collapsed is not.
+        let (favorites_shown, drives_shown, network_shown, recent_wanted) = {
+            let settings = &SettingsStore::global(cx).read(cx).settings;
+            (
+                settings.home_shows(HomePart::Favorites),
+                settings.home_shows(HomePart::Drives),
+                settings.home_shows(HomePart::Network),
+                settings.home_shows(HomePart::Recent),
+            )
+        };
+        let show_recent = self.show_recent && recent_wanted;
+        self.nothing_shown = !(favorites_shown || drives_shown || network_shown || show_recent);
+        let quick: Vec<AnyElement> = if favorites_shown {
             self.favorites
                 .iter()
                 .enumerate()
                 .map(|(ix, (path, label, icon))| self.quick_card(ix, path, label, *icon, cx))
                 .collect()
+        } else {
+            Vec::new()
         };
         // Network hidden in the sidebar (#584) hides the block here too, as for Favorites (#539);
         // the mapped drives then stay in reach among the drives, as the sidebar keeps them under
         // This PC (#387). Collapsed is not hidden.
-        let network_hidden = SettingsStore::global(cx)
-            .read(cx)
-            .settings
-            .is_hidden(SidebarSection::Network);
+        let network_hidden = !network_shown;
         let places = Arc::clone(&self.places);
         let mut drives: Vec<AnyElement> = places
             .iter()
+            .filter(|_| drives_shown)
             .filter_map(|p| drive_card_space(p, network_hidden).map(|space| (p, space)))
             .enumerate()
             .map(|(ix, (p, space))| {
                 let id = ("home-drive", ix);
                 let path = p.path.clone();
+                // The sidebar's icon and name for a phone.
+                let icon = if p.kind == PlaceKind::Phone {
+                    Icon::Phone
+                } else {
+                    Icon::Drive
+                };
                 let card = Self::place_card(
                     id,
                     self.card_picked(id),
-                    Icon::Drive,
+                    icon,
                     CardName::Text(p.label.clone()),
                     None,
                     space,
@@ -1805,7 +1945,7 @@ impl Render for HomePage {
                 .into_any_element()
             })
             .collect();
-        if !SettingsStore::global(cx).read(cx).settings.recycle_pinned {
+        if drives_shown && !SettingsStore::global(cx).read(cx).settings.recycle_pinned {
             let id = ("home-recycle", 0);
             let card = Self::place_card(
                 id,
@@ -1831,29 +1971,35 @@ impl Render for HomePage {
             );
             drives.push(card.into_any_element());
         }
-        // Network: mapped drives and recently opened shares
-        let mut net: Vec<(String, PathBuf)> = self
+        // Network: mapped drives, with their space as in the sidebar once their server told it
+        // (`net_space.rs`), and recently opened shares.
+        let mut net: Vec<(String, PathBuf, Space)> = self
             .places
             .iter()
-            .filter(|p| !network_hidden && matches!(p.kind, PlaceKind::Drive { remote: true, .. }))
-            .map(|p| {
-                (
+            .filter(|_| !network_hidden)
+            .filter_map(|p| match p.kind {
+                PlaceKind::Drive {
+                    remote: true,
+                    space,
+                } => Some((
                     crate::place_names::place_label(&self.names, p),
                     p.path.clone(),
-                )
+                    space,
+                )),
+                _ => None,
             })
             .collect();
         for share in self.shares.iter().filter(|_| !network_hidden) {
-            if !net.iter().any(|(_, p)| arke_core::path::same(p, share)) {
+            if !net.iter().any(|(_, p, _)| arke_core::path::same(p, share)) {
                 let label = crate::place_names::shown_name(&self.names, share)
                     .unwrap_or_else(|| share.display().to_string());
-                net.push((label, share.clone()));
+                net.push((label, share.clone(), None));
             }
         }
         let net: Vec<AnyElement> = net
             .into_iter()
             .enumerate()
-            .map(|(ix, (label, path))| {
+            .map(|(ix, (label, path, space))| {
                 // The path under the name, unless the name already is the path, or it is a
                 // mapped drive's `Z:\`, whose letter the name already ends with.
                 let detail = (label != path.display().to_string()
@@ -1866,7 +2012,7 @@ impl Render for HomePage {
                     Icon::NetDrive,
                     self.card_name(&path, label),
                     detail,
-                    None,
+                    space,
                     HomeEvent::OpenFolder(path.clone()),
                     cx,
                 );
@@ -1944,18 +2090,23 @@ impl Render for HomePage {
                             .flex_col()
                             // No heading: the path bar above the page already says "Home" (#479).
                             .when(has_quick, |d| {
-                                d.child(Self::section(t!("sidebar.favorites")))
+                                let title = t!("sidebar.favorites");
+                                d.child(Self::section(title, HomePart::Favorites, cx))
                                     .child(cards(quick))
                             })
-                            .child(Self::section(t!("home.drives")))
-                            .child(cards(drives))
-                            .when(has_net, |d| {
-                                d.child(Self::section(t!("home.network"))).child(cards(net))
+                            .when(drives_shown, |d| {
+                                d.child(Self::section(t!("home.drives"), HomePart::Drives, cx))
+                                    .child(cards(drives))
                             })
-                            .when(self.show_recent, |d| {
-                                d.child(Self::section(t!("home.recent")))
+                            .when(has_net, |d| {
+                                d.child(Self::section(t!("home.network"), HomePart::Network, cx))
+                                    .child(cards(net))
+                            })
+                            .when(show_recent, |d| {
+                                d.child(Self::section(t!("home.recent"), HomePart::Recent, cx))
                                     .child(self.render_recent(cx))
-                            }),
+                            })
+                            .when(self.nothing_shown, |d| d.child(Self::render_nothing(cx))),
                     ),
             );
         // The picked card is gone (a favorite removed, a drive unplugged): the ring goes back to
@@ -2091,6 +2242,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(not(windows), ignore = "written with Windows paths")]
     fn recent_folders_are_shortened_to_places() {
         let places = vec![
             place(

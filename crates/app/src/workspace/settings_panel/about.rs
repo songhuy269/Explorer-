@@ -7,11 +7,18 @@ use std::borrow::Cow;
 use gpui::{AnyElement, ClickEvent, Context, Entity, Focusable as _, Window, div, prelude::*};
 use rust_i18n::t;
 
-use super::rows::{card, icon_col, set, sub_row_with, switch, text_button};
+use super::rows::{card, icon_col, readable, set, sub_row_with, switch, text_button};
 use super::{Page, SettingsEvent, SettingsPanel};
 use crate::assets::Icon;
 use crate::text_input::{InputEvent, TextInput};
 use crate::theme;
+
+/// What Arke is, under its name: a file explorer for Windows, or for Linux.
+const TAGLINE: &str = if cfg!(windows) {
+    "settings.about_tagline"
+} else {
+    "settings.about_tagline_linux"
+};
 
 pub(super) fn header(_: &Page<'_>, _: &mut Context<SettingsPanel>) -> AnyElement {
     about_header()
@@ -153,7 +160,11 @@ fn about_header() -> AnyElement {
         .gap(theme::s_16())
         .child(crate::brand::about_mark())
         .child(
+            // As wide as the window leaves: the license line goes onto more lines past that.
             div()
+                .debug_selector(|| "about-text".to_owned())
+                .flex_1()
+                .min_w_0()
                 .flex()
                 .flex_col()
                 .gap(theme::s_2())
@@ -166,19 +177,19 @@ fn about_header() -> AnyElement {
                 .child(
                     div()
                         .text_size(theme::fs_13())
-                        .child(t!("settings.about_tagline").into_owned()),
+                        .child(readable(t!(TAGLINE).into_owned())),
                 )
                 .child(
                     div()
                         .text_size(theme::fs_13())
                         .text_color(theme::text_muted())
-                        .child(
+                        .child(readable(
                             t!(
                                 "settings.version_line",
                                 version = crate::build_info::describe()
                             )
                             .into_owned(),
-                        ),
+                        )),
                 )
                 .child(about_legal())
                 .child(about_star()),
@@ -211,7 +222,12 @@ fn about_legal() -> AnyElement {
         .gap_x(theme::s_12())
         .text_size(theme::fs_12())
         .text_color(theme::text_muted())
-        .child(t!("settings.about_legal").into_owned())
+        .child(
+            div()
+                .debug_selector(|| "about-legal".to_owned())
+                .max_w_full()
+                .child(readable(t!("settings.about_legal").into_owned())),
+        )
         .child(
             crate::components::Link::new("about-source", t!("settings.source_code").into_owned())
                 .key_stop()

@@ -44,7 +44,8 @@ const CACHED_FOLDERS: usize = 32;
 /// Sync root folders remembered by this tab.
 const KNOWN_ROOTS: usize = 256;
 
-type States = Arc<HashMap<Arc<str>, CloudSync>>;
+/// The sync client's states of one folder's items, by name; an item without one is in sync.
+pub(super) type States = Arc<HashMap<Arc<str>, CloudSync>>;
 
 /// This tab's cloud states.
 #[derive(Default)]
@@ -93,6 +94,8 @@ struct ProviderReads {
     asked: HashSet<Arc<str>>,
     /// Read as still uploading (the flag: a folder).
     pending: HashMap<Arc<str>, bool>,
+    /// Folders read as holding something online-only.
+    online: HashSet<Arc<str>>,
     /// A read is running; one at a time.
     inflight: bool,
     /// Asked for while one ran.
@@ -154,13 +157,21 @@ impl ProviderReads {
         Some(items)
     }
 
-    /// A read of `checked` found `pending` still uploading. Returns what was asked for meanwhile,
-    /// to read next.
-    fn finished(&mut self, checked: &[Item], pending: &[Arc<str>]) -> Option<Vec<Item>> {
+    /// A read of `checked` `found` these states. Returns what was asked for meanwhile, to read
+    /// next.
+    fn finished(&mut self, checked: &[Item], found: &[(Arc<str>, CloudSync)]) -> Option<Vec<Item>> {
+        let found: HashMap<&Arc<str>, CloudSync> = found.iter().map(|(n, s)| (n, *s)).collect();
         for (name, folder) in checked {
             self.pending.remove(name);
-            if pending.contains(name) {
-                self.pending.insert(Arc::clone(name), *folder);
+            self.online.remove(name);
+            match found.get(name) {
+                Some(CloudSync::Syncing) => {
+                    self.pending.insert(Arc::clone(name), *folder);
+                }
+                Some(CloudSync::OnlineOnly) => {
+                    self.online.insert(Arc::clone(name));
+                }
+                Some(CloudSync::NotSynced) | None => {}
             }
         }
         self.inflight = false;
@@ -171,13 +182,16 @@ impl ProviderReads {
     }
 }
 
-/// `scanned` states plus the items found still uploading, which show as syncing.
-fn with_pending(scanned: &States, pending: &HashMap<Arc<str>, bool>) -> States {
-    if pending.is_empty() {
+/// `scanned` states plus what was `read` of single items: the ones still uploading show as
+/// syncing, folders holding something online-only as online-only.
+fn with_read(scanned: &States, read: &ProviderReads) -> States {
+    if read.pending.is_empty() && read.online.is_empty() {
         return Arc::clone(scanned);
     }
     let mut states = (**scanned).clone();
-    states.extend(pending.keys().map(|n| (Arc::clone(n), CloudSync::Syncing)));
+    let online = read.online.iter().map(|n| (n, CloudSync::OnlineOnly));
+    let pending = read.pending.keys().map(|n| (n, CloudSync::Syncing));
+    states.extend(online.chain(pending).map(|(n, sync)| (Arc::clone(n), sync)));
     Arc::new(states)
 }
 
@@ -499,9 +513,9 @@ impl Explorer {
             .collect();
         let scanned: States = Arc::new(states);
         let here = self.cloud.dir.as_deref() == Some(dir.as_path());
-        // Items found still uploading stay marked until a later read says otherwise.
+        // What was read of single items stays until a later read says otherwise.
         let states = if here {
-            with_pending(&scanned, &self.cloud.reads.pending)
+            with_read(&scanned, &self.cloud.reads)
         } else {
             Arc::clone(&scanned)
         };
@@ -557,6 +571,51 @@ impl Explorer {
         }
     }
 
+    /// Stats `names` (items of the current folder) on a background thread; those whose cloud
+    /// attributes differ from the list's go in as a delta, so their mark follows. A few items at a
+    /// time (the ones that just finished moving), and nothing changes in the list for the rest.
+    fn refresh_cloud_items(&self, names: Vec<Arc<str>>) {
+        let (Some(model), Some(dir)) = (self.model.as_ref(), self.cloud.dir.clone()) else {
+            return;
+        };
+        let (generation, entries) = (model.generation, Arc::clone(&model.entries));
+        let (fs, show_hidden, tx) = (
+            Arc::clone(&self.services.fs),
+            self.display.show_hidden,
+            self.events_tx.clone(),
+        );
+        spawn_thread("cloud-stat-again", move || {
+            let now: Vec<Entry> = names
+                .iter()
+                .filter_map(|name| fs.stat(&dir.join(&**name)).ok())
+                .collect();
+            let upserts = changed_cloud_attributes(&entries, &now, show_hidden);
+            if !upserts.is_empty() {
+                let delta = arke_core::Delta {
+                    upserts,
+                    removed: Vec::new(),
+                };
+                let _ = tx.send(AppEvent::Io(arke_core::IoEvent::Delta {
+                    generation,
+                    delta,
+                }));
+            }
+        });
+    }
+
+    /// Items were pinned or freed by a command (`paths`): those in the folder shown are read
+    /// again, so their mark follows. The sync client sets the pin state in the item's attributes,
+    /// and the watcher does not always hear of it.
+    pub(super) fn cloud_pinned(&self, paths: &[PathBuf]) {
+        let Some(dir) = self.cloud.dir.as_deref().filter(|dir| self.in_cloud(dir)) else {
+            return;
+        };
+        let names = names_in(dir, paths);
+        if !names.is_empty() {
+            self.refresh_cloud_items(names);
+        }
+    }
+
     /// Starts reading the upload state of `items` (of the current folder) unless a read is
     /// running, in which case they follow it.
     fn read_cloud_items(&mut self, items: Vec<Item>, again: bool) {
@@ -569,16 +628,16 @@ impl Explorer {
         let shell = Arc::clone(&self.services.shell);
         let tx = self.events_tx.clone();
         spawn_thread("cloud-items", move || {
-            let pending = shell.cloud_pending_items(&dir, &items);
+            let found = shell.cloud_item_states(&dir, &items);
             log::debug!(
-                "cloud items of {}: read {}, uploading {pending:?}",
+                "cloud items of {}: read {}, found {found:?}",
                 dir.display(),
                 items.len()
             );
             let _ = tx.send(AppEvent::CloudItems {
                 dir,
                 checked: items,
-                pending,
+                found,
             });
         });
     }
@@ -587,15 +646,30 @@ impl Explorer {
         &mut self,
         dir: &Path,
         checked: &[Item],
-        pending: &[Arc<str>],
+        found: &[(Arc<str>, CloudSync)],
         cx: &mut Context<Self>,
     ) {
         // Another folder since: its reads started over.
         if self.cloud.dir.as_deref() != Some(dir) {
             return;
         }
-        let next = self.cloud.reads.finished(checked, pending);
-        let states = with_pending(&self.cloud.scanned, &self.cloud.reads.pending);
+        let was_pending: Vec<Arc<str>> = checked
+            .iter()
+            .filter(|(name, _)| self.cloud.reads.pending.contains_key(name))
+            .map(|(name, _)| Arc::clone(name))
+            .collect();
+        let next = self.cloud.reads.finished(checked, found);
+        // An item that was moving and no longer is (a download from "Always keep on this device"
+        // done): its attributes changed as it finished, perhaps without a watcher event, and the
+        // list still has the old ones.
+        let done: Vec<Arc<str>> = was_pending
+            .into_iter()
+            .filter(|name| !self.cloud.reads.pending.contains_key(name))
+            .collect();
+        if !done.is_empty() {
+            self.refresh_cloud_items(done);
+        }
+        let states = with_read(&self.cloud.scanned, &self.cloud.reads);
         if self.cloud.states != states {
             self.cloud.states = states;
             cx.notify();
@@ -707,7 +781,24 @@ impl Explorer {
                         .filter(|e| !e.concealed(show_hidden)),
                 )
             });
+            // Items already shown whose pinned or online-only attributes changed: the watcher
+            // doesn't always say (the sync client sets them through the cloud driver), and nothing
+            // else does, so the mark would stay as it was (a file set to "Always keep on this
+            // device" kept its old one). Their new entries go in as a delta, with no relisting.
+            let updated = listed
+                .as_ref()
+                .map_or_default(|listed| cloud_attribute_changes(&entries, listed, show_hidden));
             let changed = listed.is_some_and(|listed| items_changed(&entries, listed, show_hidden));
+            if !changed && !updated.is_empty() {
+                let delta = arke_core::Delta {
+                    upserts: updated,
+                    removed: Vec::new(),
+                };
+                let _ = tx.send(AppEvent::Io(arke_core::IoEvent::Delta {
+                    generation,
+                    delta,
+                }));
+            }
             let _ = tx.send(AppEvent::CloudRechecked {
                 dir,
                 generation,
@@ -843,9 +934,89 @@ fn items_changed(
     changed || seen != known.len()
 }
 
+/// The names of the items of `paths` that are right in `dir`.
+fn names_in(dir: &Path, paths: &[PathBuf]) -> Vec<Arc<str>> {
+    paths
+        .iter()
+        .filter(|p| {
+            p.parent()
+                .is_some_and(|parent| arke_core::path::same(parent, dir))
+        })
+        .filter_map(|p| p.file_name())
+        .map(|name| Arc::from(name.to_string_lossy().as_ref()))
+        .collect()
+}
+
+/// The entries of `now` (items read again) whose cloud attributes ([`Entry::cloud_attributes`])
+/// differ from those of the same item in `shown`, hidden ones left out unless hidden items are
+/// shown.
+fn changed_cloud_attributes<'a>(
+    shown: &[Entry],
+    now: impl IntoIterator<Item = &'a Entry>,
+    show_hidden: bool,
+) -> Vec<Entry> {
+    let known: HashMap<&str, &Entry> = shown.iter().map(|e| (&*e.name, e)).collect();
+    now.into_iter()
+        .filter(|now| !now.concealed(show_hidden))
+        .filter(|now| {
+            known.get(&*now.name).is_some_and(|old| {
+                old.kind == now.kind && old.cloud_attributes() != now.cloud_attributes()
+            })
+        })
+        .cloned()
+        .collect()
+}
+
+/// The entries of `listed` for items in `shown` whose cloud attributes ([`Entry::cloud_attributes`])
+/// differ from the shown ones: pinned, freed or downloaded since the list was made. Items that
+/// came, went or changed kind are [`items_changed`]'s. Empty when the listing failed part way.
+fn cloud_attribute_changes(
+    shown: &[Entry],
+    listed: &[io::Result<Entry>],
+    show_hidden: bool,
+) -> Vec<Entry> {
+    if listed.iter().any(Result::is_err) {
+        return Vec::new();
+    }
+    changed_cloud_attributes(shown, listed.iter().flatten(), show_hidden)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// After a pin command only the items of the folder shown are read again, and only those
+    /// whose pinned, freed or online-only bits changed come back.
+    #[test]
+    fn a_pin_refreshes_the_items_whose_cloud_bits_changed() {
+        const PINNED: u32 = 0x8_0000;
+        const UNPINNED: u32 = 0x10_0000;
+        let dir = Path::new("top");
+        let paths = [
+            dir.join("a.txt"),
+            dir.join("b.txt"),
+            dir.join("sub").join("c.txt"),
+            Path::new("elsewhere").join("d.txt"),
+        ];
+        let names = names_in(dir, &paths);
+        assert_eq!(names, [Arc::from("a.txt"), Arc::from("b.txt")]);
+        let shown = [file("a.txt", UNPINNED), file("b.txt", PINNED)];
+        // `a` was pinned (bits differ); `b` is as shown; an item the list doesn't have is ignored.
+        let now = [
+            file("a.txt", PINNED),
+            file("b.txt", PINNED),
+            file("new.txt", PINNED),
+        ];
+        let changed = changed_cloud_attributes(&shown, &now, false);
+        let names: Vec<&str> = changed.iter().map(|e| &*e.name).collect();
+        assert_eq!(names, ["a.txt"]);
+        // Freed up again: the unpinned bit differs from the pinned one shown.
+        let freed = [file("b.txt", UNPINNED)];
+        assert_eq!(changed_cloud_attributes(&shown, &freed, false).len(), 1);
+        // A bit that is no cloud state (hidden) alone changes nothing.
+        let hidden = [file("b.txt", PINNED | HIDDEN)];
+        assert!(changed_cloud_attributes(&shown, &hidden, true).is_empty());
+    }
 
     /// A change the list can take reloads; one it can't runs again.
     #[test]
@@ -971,8 +1142,10 @@ mod tests {
         list.iter().map(|(n, f)| (Arc::from(*n), *f)).collect()
     }
 
-    fn names(list: &[&str]) -> Vec<Arc<str>> {
-        list.iter().map(|n| Arc::from(*n)).collect()
+    fn uploading(list: &[&str]) -> Vec<(Arc<str>, CloudSync)> {
+        list.iter()
+            .map(|n| (Arc::from(*n), CloudSync::Syncing))
+            .collect()
     }
 
     fn scanned(list: &[(&str, CloudSync)]) -> States {
@@ -1041,7 +1214,7 @@ mod tests {
             reads.ask(reads.unread(&rows, 0..1), false),
             Some(all.clone())
         );
-        assert_eq!(reads.finished(&all, &names(&["up.bin"])), None);
+        assert_eq!(reads.finished(&all, &uploading(&["up.bin"])), None);
         assert_eq!(reads.pending_items(), all);
     }
 
@@ -1055,9 +1228,8 @@ mod tests {
         let mut reads = ProviderReads::default();
         let both = items(&[("up.bin", false), ("held.txt", false)]);
         assert!(reads.ask(both.clone(), false).is_some());
-        assert_eq!(reads.finished(&both, &names(&["up.bin"])), None);
-        // Other values (the platform reads only 4 as pending) change nothing.
-        let shown = with_pending(&found, &reads.pending);
+        assert_eq!(reads.finished(&both, &uploading(&["up.bin"])), None);
+        let shown = with_read(&found, &reads);
         assert_eq!(shown.get("up.bin"), Some(&CloudSync::Syncing));
         assert_eq!(shown.get("held.txt"), Some(&CloudSync::NotSynced));
     }
@@ -1072,7 +1244,7 @@ mod tests {
         );
         let both = items(&[("a", true), ("b", false)]);
         assert!(reads.ask(both.clone(), false).is_some());
-        assert_eq!(reads.finished(&both, &names(&["b"])), None);
+        assert_eq!(reads.finished(&both, &uploading(&["b"])), None);
         assert_eq!(reads.pending_items(), items(&[("b", false)]));
         assert_eq!(
             reads.ask(reads.pending_items(), true),
@@ -1098,7 +1270,27 @@ mod tests {
     #[test]
     fn nothing_pending_changes_nothing() {
         let found = scanned(&[("f.txt", CloudSync::NotSynced)]);
-        assert!(Arc::ptr_eq(&with_pending(&found, &HashMap::new()), &found));
+        assert!(Arc::ptr_eq(
+            &with_read(&found, &ProviderReads::default()),
+            &found
+        ));
+    }
+
+    /// A folder holding something online-only shows so until a read says otherwise, and isn't
+    /// read again and again meanwhile.
+    #[test]
+    fn a_folder_holding_something_online_only_shows_so() {
+        let mut reads = ProviderReads::default();
+        let folder = items(&[("docs", true)]);
+        let online = [(Arc::from("docs"), CloudSync::OnlineOnly)];
+        assert!(reads.ask(folder.clone(), false).is_some());
+        assert_eq!(reads.finished(&folder, &online), None);
+        let shown = |reads: &ProviderReads| with_read(&scanned(&[]), reads).get("docs").copied();
+        assert_eq!(shown(&reads), Some(CloudSync::OnlineOnly));
+        assert!(reads.pending_items().is_empty());
+        // All of it was downloaded since.
+        assert_eq!(reads.finished(&folder, &[]), None);
+        assert_eq!(shown(&reads), None);
     }
 
     fn listed(entries: &[Entry]) -> Vec<io::Result<Entry>> {
@@ -1147,11 +1339,47 @@ mod tests {
         assert!(!items_changed(&[], now, false));
     }
 
-    /// Size and attribute changes of items already shown reach the list through the watcher.
+    /// Size changes of items already shown reach the list through the watcher; so do other
+    /// attribute changes. Items that came or went are not what [`items_changed`] says here.
     #[test]
     fn changes_to_shown_items_are_left_to_the_watcher() {
         let shown = [file("a.txt", 0)];
         let now = [Entry::new("a.txt", EntryKind::File, 99, None, ONLINE_ONLY)];
         assert!(!items_changed(&shown, listed(&now), false));
+    }
+
+    /// An item set to "Always keep on this device" (or freed, or downloaded) after the list was
+    /// made: its new entry is found by the recheck, and only the cloud attributes count.
+    #[test]
+    fn a_pinned_item_is_found_by_its_attributes() {
+        const PINNED: u32 = 0x8_0000;
+        let shown = [
+            file("a.txt", 0),
+            file("b.txt", ONLINE_ONLY),
+            file("c.txt", 0),
+        ];
+        let now = [
+            // Pinned.
+            Entry::new("a.txt", EntryKind::File, 1, None, PINNED),
+            // Downloaded.
+            file("b.txt", 0),
+            // Written to, same marks.
+            Entry::new("c.txt", EntryKind::File, 500, None, 0x20),
+        ];
+        let found = cloud_attribute_changes(&shown, &listed(&now), false);
+        let names: Vec<&str> = found.iter().map(|e| &*e.name).collect();
+        assert_eq!(names, ["a.txt", "b.txt"]);
+        assert!(found[0].is_cloud_pinned());
+        // Nothing differs: nothing found; a listing that failed part way says nothing; an item
+        // that came or changed kind is another check's.
+        assert!(cloud_attribute_changes(&shown, &listed(&shown), false).is_empty());
+        let mut failed = listed(&now);
+        failed.push(Err(io::Error::other("network")));
+        assert!(cloud_attribute_changes(&shown, &failed, false).is_empty());
+        let new = [
+            file("new.txt", PINNED),
+            Entry::new("a.txt", EntryKind::Dir, 0, None, PINNED),
+        ];
+        assert!(cloud_attribute_changes(&shown, &listed(&new), false).is_empty());
     }
 }

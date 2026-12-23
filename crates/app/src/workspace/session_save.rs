@@ -1,6 +1,7 @@
 //! Saving a window: its tabs in the session whenever they change, beside every other open
-//! window's (`session.rs`), and its place once moving or resizing settles. Restoring them is in
-//! `workspace.rs` (`restore_tabs`, `start_from_settings`).
+//! window's (`session.rs`), and its place as it moves or is resized; both in memory, written at
+//! the moments `session_state.rs` names. Restoring them is in `workspace.rs` (`restore_tabs`,
+//! `start_from_settings`).
 
 use std::path::{Path, PathBuf};
 
@@ -10,21 +11,24 @@ use super::{Startup, Workspace};
 use crate::settings::{KeepsUnknownKeys, SettingsStore};
 
 /// What a window saves of itself: its tabs in the session, again only when they change, and its
-/// place, once moving or resizing settles.
+/// place as it changes.
 pub(super) struct SessionSave {
-    /// Last session saved to settings; only saved again when it changes.
+    /// Last session saved to the session state; only saved again when it changes.
     saved: Option<crate::settings::Session>,
-    /// Window position is saved only after moving or resizing settles.
+    /// The order the window opened in, which keeps its place in the taskbar when the session
+    /// comes back (#1730).
+    number: u64,
+    /// Follows the window's moves and resizes.
     _bounds: Subscription,
-    bounds_task: Option<gpui::Task<()>>,
 }
 
 impl SessionSave {
-    pub(super) const fn new(bounds: Subscription) -> Self {
+    /// For a window that is opening.
+    pub(super) fn new(bounds: Subscription, cx: &mut App) -> Self {
         Self {
             saved: None,
+            number: crate::session::number_window(cx),
             _bounds: bounds,
-            bounds_task: None,
         }
     }
 }
@@ -213,33 +217,22 @@ impl Workspace {
         let place = self.session.saved.is_none().then(|| window_place(window));
         self.session.saved = Some(snapshot.clone());
         let id = window.window_handle().window_id();
+        let number = self.session.number;
         // Do not update other entities during paint; defer to the end of this cycle.
-        cx.defer(move |cx| crate::session::save_tabs(id, snapshot, place, cx));
+        cx.defer(move |cx| crate::session::save_tabs(id, number, snapshot, place, cx));
     }
 
-    /// Writes window position and size to settings 400 ms after it stops changing, so a drag does
-    /// not notify every view on each frame.
-    pub(super) fn remember_bounds(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let place = window_place(window);
+    /// Keeps the window's position and size as it moves or is resized: in memory only, written
+    /// with the session (`session_state.rs`). It notifies no view, so nothing waits for the move
+    /// to settle.
+    pub(super) fn remember_bounds(window: &Window, cx: &mut App) {
+        let mut place = window_place(window);
         let id = window.window_handle().window_id();
-        self.session.bounds_task = Some(cx.spawn(async move |_, cx| {
-            cx.background_executor()
-                .timer(std::time::Duration::from_millis(400))
-                .await;
-            cx.update(|cx| {
-                SettingsStore::global(cx).update(cx, |s, cx| {
-                    s.update(
-                        |st| {
-                            let mut place = place.clone();
-                            place.keep_unknown_keys_of(st.window.as_ref());
-                            st.window = Some(place);
-                        },
-                        cx,
-                    );
-                });
-                crate::session::save_place(id, place, cx);
-            });
-        }));
+        SettingsStore::global(cx).read(cx).state.change(|st| {
+            place.keep_unknown_keys_of(st.window.as_ref());
+            st.window = Some(place.clone());
+        });
+        crate::session::save_place(id, place, cx);
     }
 }
 

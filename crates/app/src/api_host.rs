@@ -52,6 +52,7 @@ fn api_window(cx: &App, target: api::Target) -> Option<gpui::WindowHandle<Worksp
 /// Does what an API request queued (`api.rs`).
 fn apply_api(cx: &mut App, services: &Services, action: api::Action) {
     match action {
+        api::Action::FreshRedraw => crate::fresh_redraw::run(cx),
         api::Action::Open {
             target,
             path,
@@ -163,7 +164,7 @@ fn api_unavailable() -> Vec<u8> {
 /// Starts Arke in the background (`--background`, no window) for an API request that needs one.
 /// It gets no console handles, so a script reading this command's output isn't held open by it.
 fn start_background_arke() -> bool {
-    let Ok(exe) = std::env::current_exe() else {
+    let Ok(exe) = crate::paths::own_exe() else {
         return false;
     };
     let mut command = std::process::Command::new(exe);
