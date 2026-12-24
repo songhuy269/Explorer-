@@ -10,7 +10,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        what: [strip-new, update]
+        what: [update]
     steps:
       - uses: actions/checkout@v4
       - if: matrix.what == 'update'

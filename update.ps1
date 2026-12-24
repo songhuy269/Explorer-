@@ -27,6 +27,7 @@ function Fresh($what, $oldTime) {
   Start-Process $old; Start-Sleep 25
   "   home is the old one: $(Same $h $old), $((Get-Item $h).LastWriteTime)"; Run-Of
 }
+function Open-And-Wait($exe) { $p = Start-Process $exe -PassThru; if (-not $p.WaitForExit(60000)) { "   still there after 60 s: '$($p.MainWindowTitle)'"; Stop-Process -Id $p.Id -Force } }
 function After($secs) {
   Start-Sleep $secs
   "   home is v37: $(Same $h $new), $((Get-Item $h).LastWriteTime)"; Run-Of
@@ -34,13 +35,13 @@ function After($secs) {
 }
 $t = (Get-Item $new).LastWriteTime
 Fresh 'A: v30 a day older' $t.AddDays(-1)
-$c = Get-Date; Start-Process $new -Wait; "   v37's first process ended after $((Get-Date) - $c)"; After 15
+$c = Get-Date; Open-And-Wait $new; "   v37's first process ended after $((Get-Date) - $c)"; After 15
 Fresh 'B: v30 put there after the time v36 carries' $t.AddHours(3)
-Start-Process $new -Wait; After 15
+Open-And-Wait $new; After 15
 Expand-Archive mid.zip x-mid; $old = (Resolve-Path x-mid\SH_v36.exe).Path
 Fresh 'C: v36 in place, with a later date' $t.AddHours(3)
-Start-Process $new -Wait; After 15
+Open-And-Wait $new; After 15
 '=== D: v36 opened again while v37 runs'
-(Get-Item $old).LastWriteTime = $t.AddHours(-8); Start-Process $old -Wait; After 12
+(Get-Item $old).LastWriteTime = $t.AddHours(-8); Open-And-Wait $old; After 12
 Get-Process SH*, brave, 'notepad++' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
 exit 0
