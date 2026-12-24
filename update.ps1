@@ -10,7 +10,7 @@ $sh.NameSpace("$PWD\s-new").CopyHere($sh.NameSpace("$PWD\new.zip").Items(), 20);
 mkdir t-new | Out-Null; tar -xf new.zip -C t-new
 7z x new.zip -oz-new | Out-Null
 Get-ChildItem x-old, x-new, s-new, t-new, z-new -Recurse -Filter *.exe | ForEach-Object { "   $($_.FullName.Substring($PWD.Path.Length)) $($_.LastWriteTime) $($_.Length)" }
-$old = (Resolve-Path x-old\SH_v30.exe).Path; $new = (Resolve-Path x-new\SH_v36.exe).Path
+$old = (Resolve-Path x-old\SH_v30.exe).Path; $new = (Resolve-Path x-new\SH_v37.exe).Path
 
 $dir = "$env:APPDATA\Arke"; New-Item -ItemType Directory -Force $dir | Out-Null
 $settings = @{ start_location = 'last_session'; onboarding_done = $true; onboarding_offered = $true; whats_new_auto = $false; update_auto = $false; open_folders_in_arke = $false; welcome_seen = $true }
@@ -25,25 +25,22 @@ function Fresh($what, $oldTime) {
   [IO.File]::WriteAllText("$dir\session.json", ($session | ConvertTo-Json -Depth 8))
   (Get-Item $old).LastWriteTime = $oldTime
   Start-Process $old; Start-Sleep 25
-  "   home is v30: $(Same $h $old), $((Get-Item $h).LastWriteTime)"; Run-Of
+  "   home is the old one: $(Same $h $old), $((Get-Item $h).LastWriteTime)"; Run-Of
 }
 function After($secs) {
   Start-Sleep $secs
-  "   home is v36: $(Same $h $new), $((Get-Item $h).LastWriteTime)"; Run-Of
+  "   home is v37: $(Same $h $new), $((Get-Item $h).LastWriteTime)"; Run-Of
   "   log:"; Get-Content "$env:LOCALAPPDATA\Arke\arke.log" -ErrorAction SilentlyContinue | Select-String 'settled|older copy|resident|quit|copy' | Select-Object -Last 12 | ForEach-Object { "     $($_.Line)" }
 }
 $t = (Get-Item $new).LastWriteTime
 Fresh 'A: v30 a day older' $t.AddDays(-1)
-$c = Get-Date; Start-Process $new -Wait; "   v36's first process ended after $((Get-Date) - $c)"; After 15
+$c = Get-Date; Start-Process $new -Wait; "   v37's first process ended after $((Get-Date) - $c)"; After 15
 Fresh 'B: v30 put there after the time v36 carries' $t.AddHours(3)
 Start-Process $new -Wait; After 15
-Fresh 'C: as B, with the commands given to the user' $t.AddHours(3)
-& {
-  Start-Process $h -ArgumentList '--quit' -Wait
-  Start-Sleep 5
-  Copy-Item $new $h -Force -ErrorAction Stop
-  Start-Process $h
-}
-After 20
+Expand-Archive mid.zip x-mid; $old = (Resolve-Path x-mid\SH_v36.exe).Path
+Fresh 'C: v36 in place, with a later date' $t.AddHours(3)
+Start-Process $new -Wait; After 15
+'=== D: v36 opened again while v37 runs'
+(Get-Item $old).LastWriteTime = $t.AddHours(-8); Start-Process $old -Wait; After 12
 Get-Process SH*, brave, 'notepad++' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
 exit 0
