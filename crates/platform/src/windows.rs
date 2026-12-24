@@ -5,8 +5,8 @@
 pub mod app_id;
 pub(crate) mod bin_evict;
 pub(crate) mod bin_usage;
-pub mod brave_dock;
 pub mod bitlocker;
+pub mod brave_dock;
 pub mod cloud;
 pub mod devnotify;
 pub mod diagnostics;

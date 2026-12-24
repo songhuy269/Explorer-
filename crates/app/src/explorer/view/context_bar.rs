@@ -1261,7 +1261,6 @@ fn preview_button(on: bool, cx: &mut Context<Explorer>) -> impl IntoElement + us
         .tooltip_below(tip)
 }
 
-/// Split / unsplit.
 /// SH: opens a third pane next to the last one.
 fn add_pane_button(
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
@@ -1273,6 +1272,7 @@ fn add_pane_button(
         .tooltip_below(label)
 }
 
+/// Split / unsplit.
 fn split_button(
     split: bool,
     three: bool,

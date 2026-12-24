@@ -258,6 +258,14 @@ impl Workspace {
                     s.update(|st| st.move_to_list(&path, &places), cx);
                 });
             }
+            SidebarAction::HideRecent(hidden) => {
+                SettingsStore::global(cx).update(cx, |store, cx| {
+                    store.update(
+                        |st| st.set_hidden(crate::settings::SidebarSection::Recent, hidden),
+                        cx,
+                    );
+                });
+            }
             SidebarAction::FavoritesAsList(on) => {
                 let places = Arc::clone(&self.active_view().read(cx).places);
                 SettingsStore::global(cx).update(cx, |s, cx| {

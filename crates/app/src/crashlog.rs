@@ -331,6 +331,9 @@ pub(crate) fn init() {
             save();
         }
         drop(saving);
+        if std::thread::current().name() == Some("main") {
+            crate::platform::programs::rescue();
+        }
         flush(PANIC_FLUSH);
         default_hook(info);
     }));
@@ -360,6 +363,7 @@ const CRASH_FRAMES: usize = 32;
 fn log_crash(crash: &crate::platform::sys::Crash<'_>) {
     // What led up to it, before the crash line.
     flush(CRASH_FLUSH);
+    crate::platform::programs::rescue();
     let Some(path) = LOG_PATH.get() else {
         return;
     };

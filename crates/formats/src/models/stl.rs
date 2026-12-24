@@ -10,10 +10,58 @@ pub const MAX_BYTES: u64 = 256 << 20;
 /// count all).
 const MAX_DRAWN: usize = 2_000_000;
 
+/// Pixels looked at while drawing, at most: a mesh of millions of triangles that each cover much of
+/// the picture (scan noise, a broken file) would otherwise be drawn for minutes.
+const MAX_PIXELS: u64 = 1_500_000_000;
+
 type V3 = [f32; 3];
 
+/// A mesh's triangles: a binary file's are read where they are in it, so a big file isn't in
+/// memory twice.
+pub enum Mesh<'a> {
+    /// A binary file's records, 50 bytes each
+    Binary(&'a [u8]),
+    /// An ASCII file's, read out of its text
+    Ascii(Vec<[V3; 3]>),
+}
+
+impl Mesh<'_> {
+    /// How many there are.
+    pub fn len(&self) -> usize {
+        match self {
+            Self::Binary(records) => records.len() / 50,
+            Self::Ascii(tris) => tris.len(),
+        }
+    }
+
+    /// Whether there are none.
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// Whether the file is text.
+    pub const fn is_ascii(&self) -> bool {
+        matches!(self, Self::Ascii(_))
+    }
+
+    /// Gives every `step`th triangle to `each`.
+    pub fn each(&self, step: usize, mut each: impl FnMut(&[V3; 3])) {
+        match self {
+            Self::Binary(records) => {
+                for rec in records.chunks_exact(50).step_by(step) {
+                    let f =
+                        |i: usize| f32::from_le_bytes([rec[i], rec[i + 1], rec[i + 2], rec[i + 3]]);
+                    let v = |o: usize| [f(o), f(o + 4), f(o + 8)];
+                    each(&[v(12), v(24), v(36)]);
+                }
+            }
+            Self::Ascii(tris) => tris.iter().step_by(step).for_each(each),
+        }
+    }
+}
+
 /// The triangles of an STL file, or `None` when it isn't one.
-pub fn parse(bytes: &[u8]) -> Option<(Vec<[V3; 3]>, bool)> {
+pub fn parse(bytes: &[u8]) -> Option<Mesh<'_>> {
     let binary_len = u32_le(bytes, 80)
         .and_then(|n| usize::try_from(n).ok())
         .and_then(|n| n.checked_mul(50))
@@ -22,21 +70,12 @@ pub fn parse(bytes: &[u8]) -> Option<(Vec<[V3; 3]>, bool)> {
     let looks_ascii =
         bytes.trim_ascii_start().starts_with(b"solid") && binary_len != Some(bytes.len());
     if looks_ascii && let Some(tris) = parse_ascii(bytes) {
-        return Some((tris, true));
+        return Some(Mesh::Ascii(tris));
     }
     let count = usize::try_from(u32_le(bytes, 80)?).ok()?;
     let body = bytes.get(84..)?;
     let count = count.min(body.len() / 50);
-    if count == 0 {
-        return None;
-    }
-    let mut tris = Vec::with_capacity(count);
-    for rec in body.chunks_exact(50).take(count) {
-        let f = |i: usize| f32::from_le_bytes([rec[i], rec[i + 1], rec[i + 2], rec[i + 3]]);
-        let v = |o: usize| [f(o), f(o + 4), f(o + 8)];
-        tris.push([v(12), v(24), v(36)]);
-    }
-    Some((tris, false))
+    (count > 0).then(|| Mesh::Binary(&body[..count * 50]))
 }
 
 fn parse_ascii(bytes: &[u8]) -> Option<Vec<[V3; 3]>> {
@@ -102,11 +141,11 @@ fn num(x: f64) -> String {
 
 /// Facts and a drawing of an STL file.
 pub fn info(bytes: &[u8], max_side: u32) -> Option<ModelInfo> {
-    let (tris, ascii) = parse(bytes)?;
+    let mesh = parse(bytes)?;
     let mut lo = [f32::INFINITY; 3];
     let mut hi = [f32::NEG_INFINITY; 3];
     let (mut area, mut volume) = (0.0f64, 0.0f64);
-    for t in &tris {
+    mesh.each(1, |t| {
         for v in t {
             if v.iter().any(|c| !c.is_finite()) {
                 continue;
@@ -125,7 +164,7 @@ pub fn info(bytes: &[u8], max_side: u32) -> Option<ModelInfo> {
         if v.is_finite() {
             volume += v;
         }
-    }
+    });
     if lo
         .iter()
         .zip(&hi)
@@ -135,8 +174,15 @@ pub fn info(bytes: &[u8], max_side: u32) -> Option<ModelInfo> {
     }
     let size = [hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]];
     let mut facts = vec![
-        Fact::key("format", if ascii { "STL (ASCII)" } else { "STL (binary)" }),
-        Fact::key("triangles", group(tris.len() as u64)),
+        Fact::key(
+            "format",
+            if mesh.is_ascii() {
+                "STL (ASCII)"
+            } else {
+                "STL (binary)"
+            },
+        ),
+        Fact::key("triangles", group(mesh.len() as u64)),
         Fact::key(
             "bounds",
             format!(
@@ -152,7 +198,7 @@ pub fn info(bytes: &[u8], max_side: u32) -> Option<ModelInfo> {
     if volume.abs() > 1e-9 {
         facts.push(Fact::key("volume", num(volume.abs())));
     }
-    let picture = render(&tris, lo, hi, max_side.clamp(64, 2048));
+    let picture = render(&mesh, lo, hi, max_side.clamp(64, 2048));
     Some(ModelInfo {
         picture: Some(picture),
         facts,
@@ -160,7 +206,7 @@ pub fn info(bytes: &[u8], max_side: u32) -> Option<ModelInfo> {
 }
 
 /// Draw the mesh seen from the front-right, a little above (Z up, as most CAD exports are).
-pub fn render(tris: &[[V3; 3]], lo: V3, hi: V3, side: u32) -> Picture {
+pub fn render(mesh: &Mesh<'_>, lo: V3, hi: V3, side: u32) -> Picture {
     const SS: u32 = 2;
     let center = [
         f32::midpoint(lo[0], hi[0]),
@@ -215,19 +261,21 @@ pub fn render(tris: &[[V3; 3]], lo: V3, hi: V3, side: u32) -> Picture {
     let light = norm([-0.4, 0.5, 0.75]);
     let mut depth = vec![f32::NEG_INFINITY; (bw * bh) as usize];
     let mut shade = vec![0u8; (bw * bh) as usize];
-    let step = tris.len().div_ceil(MAX_DRAWN).max(1);
-    for t in tris.iter().step_by(step) {
+    let mut left = MAX_PIXELS;
+    let step = mesh.len().div_ceil(MAX_DRAWN).max(1);
+    mesh.each(step, |t| {
         let v = [view(t[0]), view(t[1]), view(t[2])];
         let n = norm(cross(sub(v[1], v[0]), sub(v[2], v[0])));
         if !n.iter().all(|c| c.is_finite()) {
-            continue;
+            return;
         }
         // Two-sided: meshes often have flipped normals.
         let lit = dot(n, light).abs();
         let level = (70.0 + 185.0 * lit).clamp(1.0, 255.0) as u8;
         let p = [to_screen(v[0]), to_screen(v[1]), to_screen(v[2])];
-        fill(&p, level, bw, bh, &mut depth, &mut shade);
-    }
+        fill(&p, level, bw, bh, &mut depth, &mut shade, &mut left);
+    });
+    drop(depth);
     // Downsample: base color a cool steel blue, scaled by the light.
     let base = [150.0f32, 178.0, 210.0];
     let mut rgba = vec![0u8; (w * h * 4) as usize];
@@ -261,8 +309,16 @@ pub fn render(tris: &[[V3; 3]], lo: V3, hi: V3, side: u32) -> Picture {
     }
 }
 
-/// Fill one triangle into the buffers (bigger z is nearer).
-fn fill(p: &[V3; 3], level: u8, w: u32, h: u32, depth: &mut [f32], shade: &mut [u8]) {
+/// Fill one triangle into the buffers (bigger z is nearer), out of the `left` pixels to look at.
+fn fill(
+    p: &[V3; 3],
+    level: u8,
+    w: u32,
+    h: u32,
+    depth: &mut [f32],
+    shade: &mut [u8],
+    left: &mut u64,
+) {
     let area =
         (p[1][0] - p[0][0]) * (p[2][1] - p[0][1]) - (p[2][0] - p[0][0]) * (p[1][1] - p[0][1]);
     if area.abs() < 1e-12 || !area.is_finite() {
@@ -296,6 +352,12 @@ fn fill(p: &[V3; 3], level: u8, w: u32, h: u32, depth: &mut [f32], shade: &mut [
         return;
     }
     let (max_x, max_y) = (max_x as u32, max_y as u32);
+    let pixels =
+        u64::from(max_x.saturating_sub(min_x) + 1) * u64::from(max_y.saturating_sub(min_y) + 1);
+    let Some(rest) = left.checked_sub(pixels) else {
+        return;
+    };
+    *left = rest;
     for y in min_y..=max_y {
         for x in min_x..=max_x {
             let (px, py) = (x as f32 + 0.5, y as f32 + 0.5);
@@ -376,9 +438,9 @@ pub(crate) mod tests {
     #[test]
     fn reads_ascii() {
         let text = "solid t\nfacet normal 0 0 1\nouter loop\nvertex 0 0 0\nvertex 2 0 0\nvertex 0 3 0\nendloop\nendfacet\nendsolid t\n";
-        let (tris, ascii) = parse(text.as_bytes()).unwrap();
-        assert!(ascii);
-        assert_eq!(tris.len(), 1);
+        let mesh = parse(text.as_bytes()).unwrap();
+        assert!(mesh.is_ascii());
+        assert_eq!(mesh.len(), 1);
         let info = info(text.as_bytes(), 64).unwrap();
         assert_eq!(info.facts[2].value, "2 × 3 × 0");
         assert_eq!(info.facts[3].value, "3");
@@ -390,7 +452,7 @@ pub(crate) mod tests {
     fn binary_that_starts_with_solid() {
         let mut bytes = cube_binary();
         bytes[..5].copy_from_slice(b"solid");
-        assert!(!parse(&bytes).unwrap().1);
+        assert!(!parse(&bytes).unwrap().is_ascii());
     }
 
     #[test]

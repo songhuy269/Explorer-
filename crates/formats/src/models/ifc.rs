@@ -11,6 +11,8 @@ use super::{Fact, ModelInfo, group};
 
 /// Files are counted up to this much; past it the counts say they are partial.
 const SCAN_MAX: u64 = 1 << 30;
+/// The longest type name looked at (IFC's own are at most 50 letters).
+const NAME_MAX: usize = 64;
 /// Only this much of a record is kept (point lists can be huge; the start is what's read).
 const RECORD_MAX: usize = 1 << 20;
 
@@ -235,6 +237,10 @@ pub fn info<R: Read + Seek>(reader: &mut R, len: u64) -> Option<ModelInfo> {
     let mut header: Vec<Fact> = Vec::new();
     let (mut schema, mut project, mut site, mut building) = (None, None, None, None);
     let mut counts: HashMap<&'static str, u64> = HashMap::new();
+    let by_name: HashMap<&'static [u8], &'static str> = COUNTED
+        .iter()
+        .flat_map(|(label, names)| names.iter().map(move |name| (name.as_bytes(), *label)))
+        .collect();
     let mut entities = 0u64;
     let mut read = 0u64;
     let mut seen_iso = false;
@@ -245,42 +251,53 @@ pub fn info<R: Read + Seek>(reader: &mut R, len: u64) -> Option<ModelInfo> {
             break;
         }
         read += n as u64;
-        let text = String::from_utf8_lossy(&record);
-        let text = text.trim_start();
+        let line = record.trim_ascii_start();
         if !seen_iso {
-            if !text.starts_with("ISO-10303-21") {
+            if !line.starts_with(b"ISO-10303-21") {
                 return None;
             }
             seen_iso = true;
             continue;
         }
-        if let Some(rest) = text.strip_prefix('#') {
+        if let Some(rest) = line.strip_prefix(b"#") {
             entities += 1;
-            let Some(eq) = rest.find('=') else { continue };
-            let after = rest[eq + 1..].trim_start();
+            // Only the type's name is looked at of nearly all records (a model has millions).
+            let Some(eq) = rest.iter().position(|&c| c == b'=') else {
+                continue;
+            };
+            let after = rest[eq + 1..].trim_ascii_start();
             let name_len = after
-                .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
-                .unwrap_or(after.len());
-            let name = after[..name_len].to_ascii_uppercase();
-            if let Some((label, _)) = COUNTED
                 .iter()
-                .find(|(_, names)| names.contains(&name.as_str()))
-            {
+                .position(|c| !(c.is_ascii_alphanumeric() || *c == b'_'))
+                .unwrap_or(after.len());
+            let mut name = [0u8; NAME_MAX];
+            let Some(name) = name.get_mut(..name_len) else {
+                continue;
+            };
+            name.copy_from_slice(&after[..name_len]);
+            name.make_ascii_uppercase();
+            let name = &*name;
+            if let Some(&label) = by_name.get(name) {
                 *counts.entry(label).or_default() += 1;
+                continue;
             }
             // Name is the third attribute of these.
-            let slot = match name.as_str() {
-                "IFCPROJECT" if project.is_none() => &mut project,
-                "IFCSITE" if site.is_none() => &mut site,
-                "IFCBUILDING" if building.is_none() => &mut building,
+            let slot = match name {
+                b"IFCPROJECT" if project.is_none() => &mut project,
+                b"IFCSITE" if site.is_none() => &mut site,
+                b"IFCBUILDING" if building.is_none() => &mut building,
                 _ => continue,
             };
-            let a = args(after);
+            let a = args(&String::from_utf8_lossy(after));
             *slot = a
                 .get(2)
                 .and_then(Arg::text)
                 .or_else(|| a.get(3).and_then(Arg::text));
-        } else if text.starts_with("FILE_NAME") {
+            continue;
+        }
+        let text = String::from_utf8_lossy(line);
+        let text = text.as_ref();
+        if text.starts_with("FILE_NAME") {
             let a = args(text);
             let mut put = |key, ix: usize| {
                 if let Some(v) = a.get(ix).and_then(Arg::text) {

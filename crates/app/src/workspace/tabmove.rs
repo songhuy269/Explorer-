@@ -35,6 +35,8 @@ pub(crate) struct MovedTab {
     name: Option<String>,
     synced: bool,
     home: bool,
+    /// SH: the programs in its panes, with their windows.
+    docks: Vec<super::browser_page::MovedDock>,
 }
 
 impl MovedTab {
@@ -207,7 +209,11 @@ impl Workspace {
                             || e.position.y < px(0.)
                             || e.position.x >= size.width
                             || e.position.y >= size.height;
-                        if !outside && !shell.covered_at_cursor(Explorer::owner_from(window)) {
+                        // SH: over a program docked in this window is inside it.
+                        if !outside
+                            && (super::browser_page::docked_at_cursor()
+                                || !shell.covered_at_cursor(Explorer::owner_from(window)))
+                        {
                             return;
                         }
                         let screen = window.bounds().origin + e.position;
@@ -243,7 +249,7 @@ impl Workspace {
         if target.is_none() && self.tabs.len() == 1 {
             return;
         }
-        let Some(moved) = self.moved_tab(from, cx) else {
+        let Some(mut moved) = self.moved_tab(from, cx) else {
             return;
         };
         let bounds = target
@@ -253,6 +259,15 @@ impl Workspace {
         let source = window.window_handle().downcast::<Self>();
         // Windows open and close outside this window's event handling.
         cx.defer(move |cx| {
+            // SH: a program goes along with its window, instead of closing with the tab here.
+            if let Some(source) = source {
+                moved.docks = source
+                    .update(cx, |ws, _, cx| {
+                        let ix = ws.tabs.iter().position(|t| t.id == id);
+                        ix.map_or_else(Vec::new, |ix| ws.hand_over_docks(ix, cx))
+                    })
+                    .unwrap_or_default();
+            }
             let landed = match (target, bounds) {
                 (Some((handle, local)), _) => handle
                     .update(cx, |ws, window, cx| {
@@ -377,6 +392,8 @@ impl Workspace {
             synced: tab.synced && panes.len() > 1,
             home: self.tab_has_home(ix),
             panes,
+            // Taken as it goes (`drop_tab_outside`).
+            docks: Vec::new(),
         })
     }
 
@@ -456,6 +473,7 @@ impl Workspace {
             tab.synced = moved.synced;
         }
         self.active = ix;
+        self.adopt_docks(ix, moved.docks, window, cx);
         if moved.home {
             // Its history already holds the page as the place it was left from.
             self.active_view()

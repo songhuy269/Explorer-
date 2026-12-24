@@ -23,6 +23,19 @@ pub(super) struct Owner {
     opener: Option<EntityId>,
 }
 
+impl Owner {
+    /// The pane `view` of a tab that is there for its page alone (SH: a program's, restored or
+    /// moved from another window).
+    pub(super) fn of_own_tab(view: &gpui::Entity<crate::explorer::Explorer>, cx: &App) -> Self {
+        Self {
+            view: view.entity_id(),
+            path: view.read(cx).display_path().map(PathBuf::from),
+            own_tab: true,
+            opener: None,
+        }
+    }
+}
+
 /// The pages open in the window's tabs, each with the tab that owns it: every tab may have its
 /// own Home, and Settings, the Recycle Bin, What's new and the welcome page are open in one tab
 /// at most. Each page's
@@ -47,6 +60,10 @@ pub(super) struct Pages {
     pub(super) whats_new: Option<super::whats_new_page::WhatsNewView>,
     /// Open Brave pages, one per tab at most (`browser_page.rs`).
     pub(super) browsers: Vec<super::browser_page::BrowserView>,
+    /// SH: the programs waiting to start are being gone through (`queue_dock`).
+    pub(super) docks_queued: bool,
+    /// SH: how many times the docked windows were looked after (`check_docks`).
+    pub(super) dock_checks: u32,
     /// Open welcome page (`welcome.rs`).
     pub(super) welcome: Option<super::welcome::WelcomeView>,
     /// The note after a first run's Get started, saying where the welcome page is found again.
@@ -413,7 +430,7 @@ impl Workspace {
         if self.welcome_open() {
             return self.welcome_focus(cx);
         }
-        None
+        self.dock_focus()
     }
 
     /// The questions of the pane the page shown covers (whether to delete a folder of the tree),
@@ -628,104 +645,5 @@ impl Workspace {
             window.set_window_title(&title);
             self.window_title = title;
         }
-    }
-}
-
-#[cfg(test)]
-impl Workspace {
-    /// Title of each tab; pages report their own name.
-    pub(crate) fn tab_titles_for_test(&self, cx: &App) -> Vec<String> {
-        self.tabs
-            .iter()
-            .map(|t| {
-                let view = t.view();
-                self.page_title(view.entity_id())
-                    .map_or_else(|| view.read(cx).tab_title().to_string(), |(title, _)| title)
-            })
-            .collect()
-    }
-
-    pub(crate) fn open_home_for_test(
-        &mut self,
-        new_tab: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.open_home(new_tab, window, cx);
-    }
-
-    /// Home as the start of the tab (Home at startup or in a new window).
-    pub(crate) fn open_start_home_for_test(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.open_home_as(false, true, window, cx);
-    }
-
-    /// A folder tile on Home was clicked.
-    pub(crate) fn home_open_folder_for_test(
-        &mut self,
-        path: PathBuf,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.home_opens_folder(path, window, cx);
-    }
-
-    pub(crate) fn close_home_for_test(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.close_home(window, cx);
-    }
-
-    /// A middle click on Home (the rail's button or the sidebar's row, #657).
-    pub(crate) fn open_home_in_background_for_test(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.open_page_in_background(PageKind::Home, window, cx);
-    }
-
-    /// A middle click on the Settings button.
-    pub(crate) fn open_settings_in_background_for_test(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.open_page_in_background(PageKind::Settings, window, cx);
-    }
-
-    /// A middle click on the Recycle Bin row.
-    pub(crate) fn open_recycle_in_background_for_test(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.open_page_in_background(PageKind::Recycle, window, cx);
-    }
-
-    pub(crate) fn open_settings_for_test(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.open_settings(&super::settings_panel::OpenSettings, window, cx);
-    }
-
-    pub(crate) fn close_settings_for_test(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.close_settings(&super::settings_panel::CloseSettings, window, cx);
-    }
-
-    /// The search box of the page the active tab shows, if it has one.
-    pub(crate) fn page_search_for_test(
-        &self,
-        cx: &App,
-    ) -> Option<gpui::Entity<crate::page_filter::SearchBox>> {
-        self.shown_page_search(cx)
-    }
-
-    /// Page shown in the active tab, if any.
-    pub(crate) fn shown_page_for_test(&self) -> Option<String> {
-        self.page_title(self.active_view().entity_id())
-            .filter(|_| {
-                self.home_open()
-                    || self.settings_open()
-                    || self.recycle_open()
-                    || self.whats_new_open()
-                    || self.browser_open()
-            })
-            .map(|(title, _)| title)
     }
 }

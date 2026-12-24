@@ -168,12 +168,27 @@ fn ui_text_comes_from_locales() {
         hardcoded.join("\n")
     );
     let languages: BTreeSet<String> = arke_lang::codes().map(str::to_owned).collect();
+    // SH's own texts are in the languages it is used in; the others show them in English.
+    let ours: BTreeSet<String> = include_str!("../../locales/sh.yml")
+        .lines()
+        .filter(|line| !line.starts_with([' ', '#']))
+        .filter_map(|line| line.strip_suffix(':'))
+        .map(str::to_owned)
+        .collect();
+    for key in &ours {
+        assert!(
+            defined
+                .get(key)
+                .is_some_and(|langs| langs.contains("en") && langs.contains("vi")),
+            "{key} needs English and Vietnamese"
+        );
+    }
     let missing: Vec<String> = used
         .iter()
         .filter(|k| {
             defined
                 .get(*k)
-                .is_none_or(|langs| !languages.is_subset(langs))
+                .is_none_or(|langs| !languages.is_subset(langs) && !ours.contains(*k))
         })
         .cloned()
         .collect();
@@ -183,7 +198,7 @@ fn ui_text_comes_from_locales() {
     );
     let incomplete: Vec<&String> = defined
         .iter()
-        .filter(|(_, langs)| !languages.is_subset(langs))
+        .filter(|(k, langs)| !languages.is_subset(langs) && !ours.contains(*k))
         .map(|(k, _)| k)
         .collect();
     assert!(
@@ -269,6 +284,11 @@ fn code_stays_in_its_layer() {
 
 /// The controls that stay local ("file function"), each with why it isn't a component.
 const STAYS_LOCAL: &[&str] = &[
+    // SH: the buttons that open a program in a tab stand in the tab strip and the sidebar's
+    // heading beside "New tab", with its look, and so does the bar over a docked program.
+    "workspace/browser_page.rs refresh_button",
+    "workspace/browser_page.rs dock_button_look",
+    "workspace/browser_page.rs dock_button",
     // The layout editor's choices of the pane bar's states: one stop of its own keyboard walk
     // each (the editor takes every key), lit by its cursor, not focusable controls.
     "workspace/edit_layout.rs chip",
@@ -936,6 +956,14 @@ fn every_place_that_takes_a_drop_is_listed() {
 /// not drawn, or drawn and changed only in ways that redraw what shows it. Keys are
 /// `path NAME`; a key covers every static of that name in the file.
 const SHARED_STATE: &[(&str, &str)] = &[
+    (
+        "workspace/browser_page.rs WATCHED",
+        "SH: the windows whose docked programs are looked after; never drawn",
+    ),
+    (
+        "workspace/browser_page.rs AGAIN",
+        "SH: when a program was last docked again, so it isn't fought over; never drawn",
+    ),
     (
         "api.rs WINDOWS",
         "what the integration API reports of each window; never drawn",
@@ -1686,6 +1714,10 @@ fn shared_state_is_listed() {
 /// GPUI globals no view follows, each with why: not drawn, or drawn only when the window is
 /// refreshed anyway. Keys are `path Type`.
 const NOT_DRAWN: &[(&str, &str)] = &[
+    (
+        "sys_strip.rs StripGlobal",
+        "SH: the one title bar strip, a view of its own; set once, and it notifies itself",
+    ),
     (
         "explorer/ahead.rs OpeningList",
         "the folder listed for a window being opened, until its pane takes it; never drawn",

@@ -649,7 +649,8 @@ pub(super) fn load_model(
     kind: arke_core::models::ModelKind,
 ) -> PreviewData {
     use arke_core::models::{Label, ModelKind, Picture, Surroundings};
-    let far = arke_core::remote::is_remote(path) || arke_core::fs::is_network_path(path);
+    // On a server, a phone or in an archive, or on a share.
+    let far = off_disk(path) || arke_core::fs::is_network_path(path);
     let streams = matches!(kind, ModelKind::Stl | ModelKind::Ifc | ModelKind::Dxf);
     if far && streams && entry.size > REMOTE_MODEL_MAX {
         return PreviewData::Nothing;

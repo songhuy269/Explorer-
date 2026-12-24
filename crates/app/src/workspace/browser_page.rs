@@ -1,116 +1,47 @@
-//! Brave or Claude in a tab: the buttons beside "New tab" open a tab whose content area is the
-//! program's own window, docked into Arke's window (`arke_platform::windows::brave_dock`).
-//! Brave gets a window of its own per tab (its Shields, bookmarks, extensions, passwords and
-//! accounts are all there), which closes with the tab. Claude's desktop app lends its main window,
-//! which goes back to the desktop when the tab closes. Arke draws the tab and its title bar; the
-//! window over the paper is the program's, so the keys typed there are its own (Arke's shortcuts
-//! don't apply in it).
+//! SH: other programs in tabs (Brave, Claude, ChatGPT, Zalo, Notepad++...): the buttons beside "New
+//! tab" open a tab whose content area is the program's own window, docked into SH's window
+//! (`arke_platform::windows::brave_dock`). SH draws the tab and its title bar; the window over the
+//! paper is the program's, so the keys typed there are its own (SH's shortcuts don't apply in it).
+//! Closing the tab closes the program ([`BrowserView`]'s drop).
 //!
-//! Each frame the page is shown, the paper's place in the window is handed to the docked window;
-//! a page not shown hides it.
+//! - Each frame the page is shown, the paper's place in the window is handed to the docked window;
+//!   a page not shown hides it. So does anything SH draws over the paper (a dialog, the sidebar
+//!   opened over the content): the docked window sits above SH's own and would hide it.
+//! - A restored session's programs start one after the other, the one in front first
+//!   ([`Workspace::queue_dock`]), or each when its tab is first opened (a setting).
+//! - A tab moved to another of SH's windows takes its program along ([`MovedDock`]).
 
 use std::cell::Cell;
 use std::collections::HashSet;
 use std::rc::Rc;
 use std::time::Duration;
 
-use gpui::{AnyElement, App, ClickEvent, Context, Window, canvas, div, prelude::*, svg};
+use gpui::{
+    AnyElement, App, ClickEvent, Context, FocusHandle, Window, canvas, div, prelude::*, svg,
+};
 use rust_i18n::t;
+use serde::Deserialize as _;
 
 use super::Workspace;
 use crate::a11y::A11yExt as _;
 use crate::assets::Icon;
+use crate::platform::programs::dock;
 use crate::settings::SettingsStore;
 use crate::theme;
 
 /// How long a program's window is waited for, and how often it is looked for (the WinEvent hook
-/// catches it as it shows; looking is the fallback).
+/// catches it as it shows; looking through every window is the fallback, now and then).
 const FIND_FOR: Duration = Duration::from_secs(20);
 const FIND_EVERY: Duration = Duration::from_millis(40);
+const LOOK_EVERY: u32 = 10;
+/// How often the docked windows are looked after while there are any ([`Workspace::watch_docks`]).
+const CHECK_EVERY: Duration = Duration::from_millis(400);
 
-/// The Windows side (`brave_dock`); elsewhere there is nothing to dock.
-#[cfg(windows)]
-mod dock {
-    pub(crate) use arke_platform::windows::brave_dock::{
-        DockApp, Styles, alive, app_windows, ask_close, close, close_to_desktop, dock, exists,
-        main_window, new_window, open_admin_powershell, open_url_in, open_url_next, place, quit,
-        set_tasks_exe, undock, unwatch, unwatch_except, wake, watch, window_exe,
-    };
-}
-#[cfg(not(windows))]
-#[expect(
-    clippy::unnecessary_wraps,
-    reason = "the same signatures as on Windows"
-)]
-mod dock {
-    use std::collections::HashSet;
-    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-    pub(crate) enum DockApp {
-        Brave,
-        Claude,
-        ChatGpt,
-        Zalo,
-        PowerShell,
-        Tasks,
-        NotepadPp,
-        Claude2,
-    }
-    impl DockApp {
-        pub(crate) const fn own_window(self) -> bool {
-            matches!(self, Self::Brave | Self::PowerShell | Self::Claude2)
-        }
-        pub(crate) const fn single_instance(self) -> bool {
-            matches!(
-                self,
-                Self::Claude | Self::ChatGpt | Self::Zalo | Self::NotepadPp
-            )
-        }
-        pub(crate) fn launch(self, _: Option<&std::path::Path>) -> std::io::Result<()> {
-            Err(std::io::ErrorKind::Unsupported.into())
-        }
-    }
-    pub(super) fn open_admin_powershell(_: Option<&std::path::Path>) -> std::io::Result<()> {
-        Err(std::io::ErrorKind::Unsupported.into())
-    }
-    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-    pub(crate) struct Styles;
-    pub(super) fn app_windows(_: DockApp) -> HashSet<isize> {
-        HashSet::new()
-    }
-    pub(super) fn watch(_: DockApp, _: HashSet<isize>) {}
-    pub(super) fn unwatch() {}
-    pub(super) fn unwatch_except(_: Option<isize>) {}
-    pub(super) fn exists(_: isize) -> bool {
-        false
-    }
-    pub(super) fn quit(_: isize, _: Styles, _: DockApp, _: bool) {}
-    pub(super) fn open_url_in(_: isize, _: String) {}
-    pub(super) fn open_url_next(_: String) {}
-    pub(super) fn new_window(_: DockApp, _: &HashSet<isize>) -> Option<isize> {
-        None
-    }
-    pub(super) fn main_window(_: DockApp) -> Option<isize> {
-        None
-    }
-    pub(super) fn dock(_: isize, _: isize) -> Option<Styles> {
-        None
-    }
-    pub(super) fn undock(_: isize, _: Styles, _: (i32, i32, i32, i32)) {}
-    pub(super) fn place(_: isize, _: i32, _: i32, _: i32, _: i32, _: bool) {}
-    pub(super) fn alive(_: isize) -> bool {
-        false
-    }
-    pub(super) fn close(_: isize) {}
-    pub(super) fn wake(_: isize) {}
-    pub(super) fn close_to_desktop(_: isize, _: Styles) {}
-    pub(super) fn ask_close(_: isize) {}
-    pub(super) fn set_tasks_exe(_: Option<std::path::PathBuf>) {}
-    pub(super) fn window_exe(_: isize) -> Option<std::path::PathBuf> {
-        None
-    }
-}
+pub(super) use dock::{DockApp, docked_at_cursor};
 
-pub(super) use dock::DockApp;
+/// The keys of a saved tab [`Workspace::keep_docks`] writes.
+const SAVED_APPS: &str = "sh_apps";
+const SAVED_RATIO: &str = "sh_ratio2";
 
 /// Where a given-back window goes on the desktop (x, y, width, height in physical pixels).
 const GIVEN_BACK_AT: (i32, i32, i32, i32) = (120, 120, 1280, 860);
@@ -174,17 +105,18 @@ pub(super) const fn app_of_page(page: crate::settings::SessionPage) -> Option<Do
 pub(super) const fn app_icon(app: DockApp) -> Icon {
     match app {
         DockApp::Brave => Icon::Globe,
-        DockApp::Claude | DockApp::ChatGpt | DockApp::Zalo => Icon::Feedback,
+        DockApp::Claude | DockApp::Claude2 | DockApp::ChatGpt | DockApp::Zalo => Icon::Feedback,
         DockApp::PowerShell => Icon::Terminal,
         DockApp::Tasks => Icon::Calendar,
         DockApp::NotepadPp => Icon::PageLine,
-        DockApp::Claude2 => Icon::Feedback,
     }
 }
 
 /// Where the tab's window is.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Dock {
+    /// Not started yet: a restored tab, in line behind others or until it is first opened.
+    Waiting,
     /// The program was started; its window hasn't shown up yet.
     Opening,
     /// Docked: the window's handle.
@@ -217,20 +149,36 @@ pub(super) struct BrowserView {
     closing: Rc<Cell<bool>>,
     /// SH: the page is replaced by a new one for the same tab: its program stays.
     keep_app: Cell<bool>,
+    /// The keyboard's place while SH's own window has it: SH's shortcuts work (Ctrl+Tab, Ctrl+W),
+    /// and none reaches the folder under the page.
+    focus: FocusHandle,
 }
 
 impl BrowserView {
-    fn new(owner: super::pages::Owner, app: DockApp) -> Self {
+    fn new(owner: super::pages::Owner, app: DockApp, cx: &App) -> Self {
         Self {
+            focus: cx.focus_handle(),
             owner,
             app,
             dir: None,
-            dock: Rc::new(Cell::new(Dock::Opening)),
+            dock: Rc::new(Cell::new(Dock::Waiting)),
             closing: Rc::new(Cell::new(false)),
             keep_app: Cell::new(false),
             styles: Rc::new(Cell::new(None)),
             shown: Rc::new(Cell::new(false)),
         }
+    }
+
+    /// Lets go of the program's window, hidden, for another tab to take; `None` when it has none.
+    /// The page here is left without: closing it closes nothing.
+    fn hand_over(&self) -> Option<(isize, dock::Styles)> {
+        let Dock::Docked(window) = self.dock.get() else {
+            return None;
+        };
+        let styles = self.styles.get().filter(|_| dock::alive(window))?;
+        self.hide();
+        self.dock.set(Dock::Closed);
+        Some((window, styles))
     }
 
     fn hide(&self) {
@@ -242,8 +190,19 @@ impl BrowserView {
     }
 }
 
+/// A program on its way to another of SH's windows, with the tab it is in: its window stays docked.
+pub(super) struct MovedDock {
+    /// The pane it is in
+    pub(super) pane: usize,
+    app: DockApp,
+    dir: Option<std::path::PathBuf>,
+    /// Its window, if it has one yet, and that window's own styles
+    window: Option<(isize, dock::Styles)>,
+}
+
 impl Drop for BrowserView {
-    /// The tab closed (or the window): Brave's window closes; Claude's goes back to the desktop.
+    /// The tab closed (or the window): the program closes with it, or its window goes back to the
+    /// desktop where the page is only being opened again.
     fn drop(&mut self) {
         if let Dock::Docked(window) = self.dock.get()
             // Gone, or given back when the program hid it: nothing left to do.
@@ -349,6 +308,12 @@ impl Workspace {
         self.pages.browsers.iter().find(|p| p.owner.view == view)
     }
 
+    /// The keyboard's place on the program page (or pane) that is in front, if one is.
+    pub(super) fn dock_focus(&self) -> Option<FocusHandle> {
+        self.dock_over(self.active_view().entity_id())
+            .map(|p| p.focus.clone())
+    }
+
     /// Whether the page's window is on show: its pane is in the active tab, which shows panes
     /// (not a page over the whole area), and nothing SH draws is over it.
     fn dock_visible(&self, owner: &super::pages::Owner) -> bool {
@@ -364,7 +329,12 @@ impl Workspace {
         if !tab.is_split() {
             return true;
         }
-        !(self.home_open() || self.settings_open() || self.recycle_open() || self.whats_new_open())
+        // Another page over the whole area.
+        !(self.home_open()
+            || self.settings_open()
+            || self.recycle_open()
+            || self.whats_new_open()
+            || self.welcome_open())
     }
 
     /// The Brave button: opens a new tab with Brave in it.
@@ -415,7 +385,13 @@ impl Workspace {
                 .pages
                 .browsers
                 .iter()
-                .find(|p| p.app == app && matches!(p.dock.get(), Dock::Docked(_) | Dock::Opening))
+                .find(|p| {
+                    p.app == app
+                        && matches!(
+                            p.dock.get(),
+                            Dock::Docked(_) | Dock::Opening | Dock::Waiting
+                        )
+                })
                 .map(|p| p.owner.clone())
             && self.go_to_page(Some(&owner), window, cx)
         {
@@ -449,15 +425,221 @@ impl Workspace {
             .detach();
     }
 
-    /// Shows `app` in the active tab, as its page (a restored session's tab).
-    pub(super) fn show_dock_here(
+    /// The programs of a saved tab, opened again over the panes of tab `ix`: the tab's own (`page`),
+    /// or one per pane of a split tab ([`Self::keep_docks`]). Each starts when its turn comes
+    /// ([`Self::queue_dock`]), or at once takes the window a tab of this window has it in (a saved
+    /// workspace opening in place of those tabs).
+    pub(super) fn restore_docks(
         &mut self,
-        app: DockApp,
+        ix: usize,
+        saved: &crate::settings::SessionTab,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let dir = self.active_folder(cx);
-        self.show_dock_in(app, dir, window, cx);
+        let apps: Vec<Option<DockApp>> = match saved.other.get(SAVED_APPS) {
+            Some(apps) => Vec::<Option<crate::settings::SessionPage>>::deserialize(apps)
+                .unwrap_or_default()
+                .into_iter()
+                .map(|page| page.and_then(app_of_page))
+                .collect(),
+            None => vec![saved.page.and_then(app_of_page)],
+        };
+        if let Some(tab) = self.tabs.get_mut(ix)
+            && tab.panes.len() > 2
+            && let Some(ratio2) = saved
+                .other
+                .get(SAVED_RATIO)
+                .and_then(serde_json::Value::as_f64)
+        {
+            tab.ratio = saved.ratio.clamp(0.1, 0.8);
+            tab.ratio2 = (ratio2 as f32).clamp(0.1, 0.9);
+        }
+        let docks = apps
+            .into_iter()
+            .enumerate()
+            .filter_map(|(pane, app)| {
+                let app = app?;
+                let window = (!app.own_window())
+                    .then(|| self.pages.browsers.iter().find(|p| p.app == app))
+                    .flatten()
+                    .and_then(BrowserView::hand_over);
+                Some(MovedDock {
+                    pane,
+                    app,
+                    dir: None,
+                    window,
+                })
+            })
+            .collect::<Vec<_>>();
+        if !docks.is_empty() {
+            self.adopt_docks(ix, docks, window, cx);
+        }
+    }
+
+    /// What a saved tab keeps besides what upstream's does: the program in each pane of a split
+    /// tab, and where the second divider of three panes is. Among the keys other versions leave as
+    /// they are, so a session goes back and forth between them whole.
+    pub(super) fn keep_docks(&self, ix: usize) -> serde_json::Map<String, serde_json::Value> {
+        let mut kept = serde_json::Map::new();
+        let Some(tab) = self.tabs.get(ix).filter(|t| t.is_split()) else {
+            return kept;
+        };
+        let apps: Vec<Option<crate::settings::SessionPage>> = tab
+            .panes
+            .iter()
+            .map(|p| {
+                self.dock_over(p.view.entity_id())
+                    .map(|p| session_page(p.app))
+            })
+            .collect();
+        if apps.iter().any(Option::is_some)
+            && let Ok(apps) = serde_json::to_value(apps)
+        {
+            kept.insert(SAVED_APPS.to_owned(), apps);
+        }
+        if tab.panes.len() > 2 {
+            kept.insert(SAVED_RATIO.to_owned(), f64::from(tab.ratio2).into());
+        }
+        kept
+    }
+
+    /// Starts the programs of restored tabs one at a time: the one on show, then the others, each
+    /// once the one before has its window (or gave up). All at once they took the whole computer
+    /// for a while. With the setting on, only one on show starts: the others wait to be opened.
+    fn queue_dock(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.pages.docks_queued {
+            return;
+        }
+        self.pages.docks_queued = true;
+        let handle = window.window_handle();
+        cx.spawn(async move |this, cx| {
+            loop {
+                // First too: the session is still being restored, its active tab not set yet.
+                cx.background_executor().timer(CHECK_EVERY).await;
+                let more = cx
+                    .update_window(handle, |_, window, cx| {
+                        this.update(cx, |this, cx| this.start_next_dock(window, cx))
+                            .unwrap_or(false)
+                    })
+                    .unwrap_or(false);
+                if !more {
+                    let _ = this.update(cx, |this, _| this.pages.docks_queued = false);
+                    return;
+                }
+            }
+        })
+        .detach();
+    }
+
+    /// Starts the next program waiting to, unless one is just opening. Whether any still waits.
+    fn start_next_dock(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let waits = |p: &BrowserView| p.dock.get() == Dock::Waiting;
+        if !self.pages.browsers.iter().any(waits) {
+            return false;
+        }
+        if self
+            .pages
+            .browsers
+            .iter()
+            .any(|p| p.dock.get() == Dock::Opening)
+        {
+            return true;
+        }
+        let when_opened = SettingsStore::global(cx).read(cx).settings.dock_when_opened;
+        let shown = |p: &&BrowserView| {
+            self.tabs.get(self.active).is_some_and(|tab| {
+                tab.panes
+                    .iter()
+                    .any(|pane| pane.view.entity_id() == p.owner.view)
+            })
+        };
+        let next = self
+            .pages
+            .browsers
+            .iter()
+            .filter(|p| waits(p))
+            .find(shown)
+            .or_else(|| {
+                self.pages
+                    .browsers
+                    .iter()
+                    .find(|p| waits(p) && !when_opened)
+            })
+            .map(|p| p.owner.view);
+        if let Some(view) = next {
+            self.start_dock_of(view, window, cx);
+        }
+        true
+    }
+
+    /// Starts the program of the page over the pane `view`.
+    fn start_dock_of(&mut self, view: gpui::EntityId, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(page) = self.dock_over(view) else {
+            return;
+        };
+        let (app, dir) = (page.app, page.dir.clone());
+        let (state, styles) = (Rc::clone(&page.dock), Rc::clone(&page.styles));
+        self.start_dock(app, dir, state, styles, window, cx);
+    }
+
+    /// The programs in tab `ix`, on their way to another of SH's windows with it. Their pages here
+    /// let go of them: closing the tab closes none.
+    pub(super) fn hand_over_docks(&self, ix: usize, cx: &App) -> Vec<MovedDock> {
+        let Some(tab) = self.tabs.get(ix) else {
+            return Vec::new();
+        };
+        tab.panes
+            .iter()
+            // The panes that move (`moved_tab`).
+            .filter(|p| p.view.read(cx).display_path().is_some())
+            .enumerate()
+            .filter_map(|(pane, p)| {
+                let page = self.dock_over(p.view.entity_id())?;
+                Some(MovedDock {
+                    pane,
+                    app: page.app,
+                    dir: page.dir.clone(),
+                    window: page.hand_over(),
+                })
+            })
+            .collect()
+    }
+
+    /// Takes in the programs of a tab moved here from another of SH's windows, now tab `ix`.
+    pub(super) fn adopt_docks(
+        &mut self,
+        ix: usize,
+        docks: Vec<MovedDock>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let parent = crate::shell::window_ref(window).map(crate::shell::WindowRef::raw);
+        for moved in docks {
+            let Some(view) = self
+                .tabs
+                .get(ix)
+                .and_then(|t| t.panes.get(moved.pane))
+                .map(|p| p.view.clone())
+            else {
+                continue;
+            };
+            // A page over it already is the one that let go of the program.
+            let here = view.entity_id();
+            self.pages.browsers.retain(|p| p.owner.view != here);
+            let owner = super::pages::Owner::of_own_tab(&view, cx);
+            let mut page = BrowserView::new(owner, moved.app, cx);
+            page.dir = moved.dir;
+            if let (Some((docked, styles)), Some(parent)) = (moved.window, parent)
+                && dock::rehome(docked, parent)
+            {
+                page.styles.set(Some(styles));
+                page.dock.set(Dock::Docked(docked));
+            }
+            self.pages.browsers.push(page);
+        }
+        self.queue_dock(window, cx);
+        self.watch_docks(window, cx);
+        cx.notify();
     }
 
     /// Shows `app` in the active tab; PowerShell starts in `dir`.
@@ -469,12 +651,12 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let owner = self.owner_here(true, cx);
-        let mut page = BrowserView::new(owner, app);
+        let view = owner.view;
+        let mut page = BrowserView::new(owner, app, cx);
         page.dir = dir;
-        let (state, styles) = (Rc::clone(&page.dock), Rc::clone(&page.styles));
-        let dir = page.dir.clone();
         self.pages.browsers.push(page);
-        self.start_dock(app, dir, state, styles, window, cx);
+        self.start_dock_of(view, window, cx);
+        self.focus_active(window, cx);
     }
 
     /// The program tab `ix` shows, for the session.
@@ -483,16 +665,22 @@ impl Workspace {
             .browsers
             .iter()
             .find(|p| self.tab_of(&p.owner) == Some(ix))
-            // A program in one pane of a split tab isn't the tab's page (SH).
+            // A program in one pane of a split tab isn't the tab's page: [`Self::keep_docks`].
             .filter(|_| !self.tabs.get(ix).is_some_and(super::Tab::is_split))
             .map(|p| p.app)
     }
 
-    /// Whether something SH draws over the tab's content is open: the Ctrl+T palette (the "+"
-    /// button), a dialog, the Workspaces panel. The docked window, which sits above SH's own,
-    /// steps aside while it is, or it would hide it.
+    /// Whether something is known to be drawn over the tab's content before it is: the Ctrl+T
+    /// palette (the "+" button), a dialog, the Workspaces panel, the layout editor, and while a tab
+    /// is dragged, the places it can be dropped on. The docked window, which sits above SH's own,
+    /// steps aside while it is, or it would hide it. Anything else over it is found while painting
+    /// ([`Self::dock_body`]).
     fn overlay_open(&self) -> bool {
-        self.palette.open.is_some() || self.dialogs.any_open() || self.saved.panel().is_some()
+        self.palette.open.is_some()
+            || self.dialogs.any_open()
+            || self.saved.panel().is_some()
+            || self.edit.is_some()
+            || self.split_zone_tab().is_some()
     }
 
     /// Before each frame: pages not shown, or under an overlay ([`Self::overlay_open`]), hide
@@ -587,6 +775,7 @@ impl Workspace {
                 cx.notify();
             }
             Dock::Opening => {}
+            Dock::Waiting => self.start_dock_of(view, window, cx),
             _ => self.reopen_dock_of(view, window, cx),
         }
     }
@@ -612,12 +801,10 @@ impl Workspace {
         let (owner, app, dir) = (old.owner.clone(), old.app, old.dir.clone());
         old.keep_app.set(true);
         drop(old);
-        let mut page = BrowserView::new(owner, app);
+        let mut page = BrowserView::new(owner, app, cx);
         page.dir = dir;
-        let (state, styles) = (Rc::clone(&page.dock), Rc::clone(&page.styles));
-        let dir = page.dir.clone();
         self.pages.browsers.push(page);
-        self.start_dock(app, dir, state, styles, window, cx);
+        self.start_dock_of(here, window, cx);
     }
 
     /// SH: looks at the docked windows a few times a second while there are any: one that went
@@ -637,9 +824,7 @@ impl Workspace {
         let handle = window.window_handle();
         cx.spawn(async move |this, cx| {
             loop {
-                cx.background_executor()
-                    .timer(Duration::from_millis(400))
-                    .await;
+                cx.background_executor().timer(CHECK_EVERY).await;
                 let keep = cx
                     .update_window(handle, |_, window, cx| {
                         this.update(cx, |this, cx| this.check_docks(window, cx))
@@ -664,8 +849,14 @@ impl Workspace {
                 std::cell::RefCell::new(std::collections::HashMap::new());
         }
         if self.pages.browsers.is_empty() {
+            AGAIN.with_borrow_mut(std::collections::HashMap::clear);
             return false;
         }
+        // One left behind (its program hung, or moved it) goes back in place.
+        dock::settle();
+        // Looking for a program that isn't there goes through every window: not each time.
+        self.pages.dock_checks = self.pages.dock_checks.wrapping_add(1);
+        let look = self.pages.dock_checks.is_multiple_of(5);
         let lost: Vec<(gpui::EntityId, DockApp, bool, bool)> = self
             .pages
             .browsers
@@ -676,7 +867,7 @@ impl Workspace {
                 }
                 // Its window went before a new one showed (signing out and in): the new one
                 // is taken once it shows.
-                Dock::Closed if page.app.single_instance() => {
+                Dock::Closed if look && page.app.single_instance() => {
                     Some((page.owner.view, page.app, false, false))
                 }
                 _ => None,
@@ -710,6 +901,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        state.set(Dock::Opening);
         cx.notify();
         self.watch_docks(window, cx);
         let Some(parent) = crate::shell::window_ref(window).map(crate::shell::WindowRef::raw)
@@ -744,7 +936,7 @@ impl Workspace {
                     _ => None,
                 }),
         );
-        dock::watch(app, before.clone());
+        let watch = dock::watch(app, before);
         cx.spawn(async move |this, cx| {
             // Started off the UI thread: finding it in the Start menu takes a moment.
             let launched = cx
@@ -752,7 +944,7 @@ impl Workspace {
                 .spawn(async move { app.launch(dir.as_deref()) })
                 .await;
             if launched.is_err() {
-                dock::unwatch();
+                dock::unwatch(watch, None);
                 state.set(if app.own_window() || app == DockApp::Tasks {
                     Dock::NotInstalled
                 } else {
@@ -762,15 +954,20 @@ impl Workspace {
                 return;
             }
             let tries = FIND_FOR.as_millis() / FIND_EVERY.as_millis();
-            for _ in 0..tries {
+            for round in 1..=u32::try_from(tries).unwrap_or(u32::MAX) {
                 cx.background_executor().timer(FIND_EVERY).await;
                 // The tab was closed while waiting.
                 if Rc::strong_count(&state) == 1 {
-                    dock::unwatch();
+                    dock::unwatch(watch, None);
                     return;
                 }
-                if let Some(found) = dock::new_window(app, &before) {
-                    dock::unwatch_except(Some(found));
+                let found = if round.is_multiple_of(LOOK_EVERY) {
+                    dock::new_window(watch)
+                } else {
+                    dock::caught(watch)
+                };
+                if let Some(found) = found {
+                    dock::unwatch(watch, Some(found));
                     take(found, parent, &state, &styles);
                     let _ = this.update(cx, |_, cx| {
                         remember_exe(app, found, cx);
@@ -779,7 +976,7 @@ impl Workspace {
                     return;
                 }
             }
-            dock::unwatch();
+            dock::unwatch(watch, None);
             state.set(Dock::Failed);
             let _ = this.update(cx, |_, cx| cx.notify());
         })
@@ -829,6 +1026,8 @@ impl Workspace {
         Some(
             div()
                 .id("browser-page")
+                .key_context("ProgramPage")
+                .track_focus(&page.focus)
                 .flex_1()
                 .min_w_0()
                 .h_full()
@@ -895,6 +1094,8 @@ impl Workspace {
         let body = self.dock_body(page, cx);
         Some(
             div()
+                .key_context("ProgramPage")
+                .track_focus(&page.focus)
                 .size_full()
                 .flex()
                 .flex_col()
@@ -932,8 +1133,17 @@ impl Workspace {
                 // Hands the paper's place to the docked window, in the window's physical pixels,
                 // on every frame: it may have been moved (its own maximize button, a drag of its
                 // title area), and the platform side leaves one already there alone.
+                // The program steps aside for whatever is drawn over it, once everything has its
+                // place in the frame.
                 canvas(
-                    move |bounds, window, _| {
+                    |bounds, window, _| window.insert_hitbox(bounds, gpui::HitboxBehavior::Normal),
+                    move |bounds, hitbox, window, _| {
+                        if window.is_covered(&hitbox) {
+                            if shown.replace(false) {
+                                dock::place(handle, 0, 0, 1, 1, false);
+                            }
+                            return;
+                        }
                         let scale = window.scale_factor();
                         let px = |v: gpui::Pixels| (f32::from(v) * scale).round() as i32;
                         let at = (
@@ -945,14 +1155,13 @@ impl Workspace {
                         dock::place(handle, at.0, at.1, at.2, at.3, true);
                         shown.set(true);
                     },
-                    |_, (), _, _| {},
                 )
                 .size_full()
                 .into_any_element()
             }
             // Under an overlay: the paper stays empty until it closes.
             Dock::Docked(_) => div().size_full().into_any_element(),
-            Dock::Opening => message(
+            Dock::Waiting | Dock::Opening => message(
                 t!("browser.opening", app = name).into_owned(),
                 None,
                 view,
@@ -1028,7 +1237,6 @@ fn dock_button_look(id: impl Into<gpui::ElementId>, icon: Icon) -> gpui::Statefu
         )
 }
 
-/// Docks `found` into `parent` and records the outcome in the page's state.
 /// SH: where "Quản lý công việc" runs from, kept for next time.
 fn remember_exe(app: DockApp, found: isize, cx: &mut App) {
     if app != DockApp::Tasks {
@@ -1040,11 +1248,12 @@ fn remember_exe(app: DockApp, found: isize, cx: &mut App) {
     let store = SettingsStore::global(cx);
     if store.read(cx).settings.tasks_exe.as_ref() != Some(&exe) {
         store.update(cx, |store, cx| {
-            store.update(|st| st.tasks_exe = Some(exe), cx)
+            store.update(|st| st.tasks_exe = Some(exe), cx);
         });
     }
 }
 
+/// Docks `found` into `parent` and records the outcome in the page's state.
 fn take(found: isize, parent: isize, state: &Cell<Dock>, styles: &Cell<Option<dock::Styles>>) {
     match dock::dock(found, parent) {
         Some(before) => {
@@ -1142,13 +1351,5 @@ impl Workspace {
             )])
             .collect();
         self.open_sidebar_menu(at, items, cx);
-    }
-}
-
-#[cfg(test)]
-impl Workspace {
-    /// Program pages open, for tests (none dock outside Windows).
-    pub(crate) fn browser_pages_for_test(&self) -> usize {
-        self.pages.browsers.len()
     }
 }

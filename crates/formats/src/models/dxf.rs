@@ -8,6 +8,7 @@
 //! Binary DXF (rare) is not read.
 
 use std::collections::HashMap;
+use std::rc::Rc;
 
 use super::{Fact, ModelInfo, Picture, group};
 
@@ -17,6 +18,9 @@ pub const MAX_BYTES: u64 = 256 << 20;
 const MAX_DEPTH: u32 = 8;
 /// Segments drawn at most; past it the rest of the drawing is left out.
 const MAX_SEGMENTS: usize = 4_000_000;
+/// Entities looked at while drawing, those of blocks counted each time they are placed: blocks full
+/// of blocks full of blocks would otherwise keep a processor busy for hours.
+const MAX_VISITS: u32 = 20_000_000;
 /// Segments per full circle.
 const CIRCLE_STEPS: f64 = 96.0;
 
@@ -28,13 +32,27 @@ struct Pair<'a> {
     value: &'a str,
 }
 
+/// Whether anything here reads `code`. The rest (handles, owners, Z coordinates, text, styles) is
+/// more than half of a drawing and isn't kept in memory.
+const fn is_read(code: i32) -> bool {
+    matches!(
+        code,
+        0 | 2 | 8 | 9 | 10..=13 | 20..=23 | 40..=42 | 50 | 51 | 62 | 67 | 70 | 999
+    )
+}
+
 fn pairs(text: &str) -> Vec<Pair<'_>> {
-    let mut out = Vec::new();
+    let mut out: Vec<Pair<'_>> = Vec::new();
     let mut lines = text.lines();
     while let (Some(code), Some(value)) = (lines.next(), lines.next()) {
         let Ok(code) = code.trim().parse::<i32>() else {
             break;
         };
+        // A header variable's value has the code of its kind (1 for the version's text).
+        let of_variable = || out.last().is_some_and(|p| p.code == 9);
+        if !is_read(code) && !of_variable() {
+            continue;
+        }
         out.push(Pair {
             code,
             value: value.trim_end_matches('\r'),
@@ -220,9 +238,11 @@ fn hsl(h: f64, s: f64, l: f64) -> [u8; 3] {
 }
 
 struct Drawing<'a> {
-    blocks: HashMap<String, Block<'a>>,
+    blocks: HashMap<String, Rc<Block<'a>>>,
     layers: HashMap<String, i64>,
     segs: Vec<Seg>,
+    /// Entities that may still be looked at ([`MAX_VISITS`]).
+    visits: u32,
 }
 
 impl<'a> Drawing<'a> {
@@ -302,9 +322,14 @@ impl<'a> Drawing<'a> {
     /// An arc from `a0` to `a1` (radians, counterclockwise) on an ellipse with axes `major` (a
     /// vector) and `ratio` times as long minor.
     fn arc(&mut self, xf: &Xf, c: P, major: P, ratio: f64, a0: f64, a1: f64, color: [u8; 3]) {
-        let mut sweep = a1 - a0;
-        while sweep <= 0.0 {
-            sweep += std::f64::consts::TAU;
+        // At most a full turn, whatever a broken file says; adding turns to a huge angle never
+        // brought it above zero.
+        let mut sweep = (a1 - a0).rem_euclid(std::f64::consts::TAU);
+        if !sweep.is_finite() {
+            return;
+        }
+        if sweep < 1e-9 {
+            sweep = std::f64::consts::TAU;
         }
         let minor = [-major[1] * ratio, major[0] * ratio];
         let steps = ((sweep / std::f64::consts::TAU) * CIRCLE_STEPS)
@@ -332,6 +357,10 @@ impl<'a> Drawing<'a> {
     fn draw(&mut self, items: &[Entity<'a>], xf: &Xf, inherited: [u8; 3], outer: &str, depth: u32) {
         let mut ix = 0;
         while ix < items.len() {
+            if self.visits == 0 || self.segs.len() >= MAX_SEGMENTS {
+                return;
+            }
+            self.visits -= 1;
             let e = &items[ix];
             ix += 1;
             // Paper space (layouts) is not the drawing: model space is drawn, as AutoCAD opens it.
@@ -432,33 +461,27 @@ impl<'a> Drawing<'a> {
                     self.polyline(xf, &pts, true, color);
                 }
                 "INSERT" | "DIMENSION" if depth < MAX_DEPTH => {
-                    let Some(name) = e.s(2).map(str::to_string) else {
+                    let Some(name) = e.s(2) else {
                         continue;
                     };
-                    let Some((base, block_items)) = self.blocks.get(&name).map(|b| {
-                        (
-                            b.base,
-                            b.items
-                                .iter()
-                                .map(|e| (e.kind, e.pairs))
-                                .collect::<Vec<_>>(),
-                        )
-                    }) else {
+                    let Some(block) = self.blocks.get(name).map(Rc::clone) else {
                         continue;
                     };
                     let inner = if e.kind == "DIMENSION" {
                         // A dimension's block is already in place.
                         Xf::ID
                     } else {
-                        Xf::insert(p(10, 20), e.fs(41, 1.0), e.fs(42, 1.0), e.fs(50, 0.0), base)
+                        Xf::insert(
+                            p(10, 20),
+                            e.fs(41, 1.0),
+                            e.fs(42, 1.0),
+                            e.fs(50, 0.0),
+                            block.base,
+                        )
                     };
-                    let items: Vec<Entity<'a>> = block_items
-                        .into_iter()
-                        .map(|(kind, pairs)| Entity { kind, pairs })
-                        .collect();
                     let xf = xf.then(&inner);
                     let layer = Self::layer(e, outer).to_string();
-                    self.draw(&items, &xf, color, &layer, depth + 1);
+                    self.draw(&block.items, &xf, color, &layer, depth + 1);
                 }
                 _ => {}
             }
@@ -517,7 +540,7 @@ pub fn info(bytes: &[u8], max_side: u32) -> Option<ModelInfo> {
                         pairs: e.pairs,
                     })
                     .collect();
-                blocks.insert(name, Block { base, items });
+                blocks.insert(name, Rc::new(Block { base, items }));
                 ix = end;
             }
             ix += 1;
@@ -536,6 +559,7 @@ pub fn info(bytes: &[u8], max_side: u32) -> Option<ModelInfo> {
         blocks,
         layers,
         segs: Vec::new(),
+        visits: MAX_VISITS,
     };
     drawing.draw(&items, &Xf::ID, aci(7), "0", 0);
 
@@ -606,12 +630,17 @@ fn bounds(segs: &[Seg]) -> Option<(P, P)> {
     if segs.is_empty() {
         return None;
     }
-    let mut xs: Vec<f64> = segs.iter().flat_map(|(a, b, _)| [a[0], b[0]]).collect();
-    let mut ys: Vec<f64> = segs.iter().flat_map(|(a, b, _)| [a[1], b[1]]).collect();
-    xs.sort_by(f64::total_cmp);
-    ys.sort_by(f64::total_cmp);
-    let (x0, x1) = extent(&xs);
-    let (y0, y1) = extent(&ys);
+    // One axis at a time: a big drawing has millions of ends.
+    let along = |axis: usize| {
+        let mut ends: Vec<f64> = segs
+            .iter()
+            .flat_map(|(a, b, _)| [a[axis], b[axis]])
+            .collect();
+        ends.sort_unstable_by(f64::total_cmp);
+        extent(&ends)
+    };
+    let (x0, x1) = along(0);
+    let (y0, y1) = along(1);
     (x1 >= x0 && y1 >= y0).then_some(([x0, y0], [x1, y1]))
 }
 
@@ -716,6 +745,37 @@ fn render(segs: &[Seg], lo: P, hi: P, side: u32) -> Picture {
 mod tests {
     use super::*;
 
+    #[test]
+    fn a_broken_arc_ends() {
+        for angle in ["-1e300", "1e300", "NaN", "inf"] {
+            let text = format!(
+                "0\nSECTION\n2\nENTITIES\n0\nARC\n10\n0\n20\n0\n40\n5\n50\n0\n51\n{angle}\n0\nLINE\n10\n0\n20\n0\n11\n4\n21\n3\n0\nENDSEC\n0\nEOF\n"
+            );
+            assert!(info(text.as_bytes(), 64).is_some(), "{angle}");
+        }
+    }
+
+    #[test]
+    fn blocks_within_blocks_end() {
+        use std::fmt::Write as _;
+        // Seven levels of 30 inserts each: 30^7 placements if nothing stopped it.
+        let mut text = String::from("0\nSECTION\n2\nBLOCKS\n");
+        for level in 0..7 {
+            let _ = write!(text, "0\nBLOCK\n2\nB{level}\n10\n0\n20\n0\n");
+            for i in 0..30 {
+                if level == 6 {
+                    text.push_str("0\nTEXT\n8\n0\n");
+                } else {
+                    let _ = write!(text, "0\nINSERT\n2\nB{}\n10\n{i}\n20\n0\n", level + 1);
+                }
+            }
+            text.push_str("0\nENDBLK\n");
+        }
+        text.push_str("0\nENDSEC\n0\nSECTION\n2\nENTITIES\n0\nLINE\n10\n0\n20\n0\n11\n4\n21\n3\n0\nINSERT\n2\nB0\n10\n0\n20\n0\n0\nENDSEC\n0\nEOF\n");
+        let info = info(text.as_bytes(), 64).unwrap();
+        assert!(info.picture.is_some());
+    }
+
     const SQUARE: &str = "0\nSECTION\n2\nHEADER\n9\n$ACADVER\n1\nAC1015\n9\n$INSUNITS\n70\n4\n0\nENDSEC\n0\nSECTION\n2\nTABLES\n0\nTABLE\n2\nLAYER\n0\nLAYER\n2\nWalls\n62\n1\n0\nENDTAB\n0\nENDSEC\n0\nSECTION\n2\nBLOCKS\n0\nBLOCK\n2\nDOT\n10\n0\n20\n0\n0\nCIRCLE\n8\n0\n10\n0\n20\n0\n40\n1\n0\nENDBLK\n0\nENDSEC\n0\nSECTION\n2\nENTITIES\n0\nLWPOLYLINE\n8\nWalls\n90\n4\n70\n1\n10\n0\n20\n0\n10\n100\n20\n0\n10\n100\n20\n50\n10\n0\n20\n50\n0\nINSERT\n8\n0\n2\nDOT\n10\n50\n20\n25\n41\n10\n42\n10\n0\nENDSEC\n0\nEOF\n";
 
     #[test]
@@ -775,6 +835,7 @@ mod tests {
             blocks: HashMap::new(),
             layers: HashMap::new(),
             segs: Vec::new(),
+            visits: MAX_VISITS,
         };
         // A half circle from (0,0) to (2,0): bulge 1.
         d.polyline(

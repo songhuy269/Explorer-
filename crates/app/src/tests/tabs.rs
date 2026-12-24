@@ -2773,6 +2773,15 @@ fn sidebar_with_tabs(
     open_tabs(&ws, cx, &rest);
     // The first tab active, so the list starts at the top (the active tab is scrolled to).
     ws.update_in(cx, |ws, window, cx| ws.activate(0, window, cx));
+    // SH: without Recent, whose rows for the folders just opened take the places' room here.
+    cx.update(|_, cx| {
+        crate::settings::SettingsStore::global(cx).update(cx, |s, cx| {
+            s.update(
+                |st| st.set_hidden(crate::settings::SidebarSection::Recent, true),
+                cx,
+            );
+        });
+    });
     cx.simulate_resize(gpui::size(gpui::px(1200.), gpui::px(height)));
     for _ in 0..3 {
         cx.update(|window, _| window.refresh());

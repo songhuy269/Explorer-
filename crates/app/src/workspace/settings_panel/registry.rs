@@ -1057,6 +1057,16 @@ pub(super) static ROWS: &[Row] = &[
     )
     .words(&["brave", "drop"])
     .holds(on_off!(drop_out_stays)),
+    // SH: a program's tab of the last session starts its program with SH, or once it is opened.
+    Row::new(
+        (P::TabsWindows, G::Tabs, 60),
+        "dock-when-opened",
+        "settings.dock_when_opened",
+        sh::dock_when_opened,
+    )
+    .words(&["brave", "claude", "chatgpt", "zalo", "ram", "memory"])
+    .windows()
+    .holds(on_off!(dock_when_opened)),
     Row::new(
         (P::TabsWindows, G::Windows, 10),
         "start",

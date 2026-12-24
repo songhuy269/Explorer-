@@ -7,6 +7,7 @@
 //! Windows 11; the panels the taskbar opens from there are opened instead.
 
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, RECT};
 use windows::Win32::Globalization::{
@@ -24,8 +25,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
     EnumWindows, FindWindowExW, FindWindowW, GW_OWNER, GWL_EXSTYLE, GetClassNameW,
     GetForegroundWindow, GetWindow, GetWindowLongPtrW, GetWindowTextLengthW, GetWindowTextW,
     GetWindowThreadProcessId, IsIconic, IsWindowVisible, SW_HIDE, SW_MINIMIZE, SW_RESTORE,
-    SW_SHOWNA, SW_SHOWNORMAL, SetForegroundWindow, ShowWindow, WS_EX_APPWINDOW, WS_EX_NOACTIVATE,
-    WS_EX_TOOLWINDOW,
+    SW_SHOWNA, SW_SHOWNORMAL, SetForegroundWindow, ShowWindow, ShowWindowAsync, WS_EX_APPWINDOW,
+    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
 };
 use windows::core::{BOOL, PCWSTR, PWSTR, w};
 
@@ -34,6 +35,8 @@ use windows::core::{BOOL, PCWSTR, PWSTR, w};
 pub struct RunningWindow {
     /// The window's handle.
     pub hwnd: isize,
+    /// The program's process.
+    pub pid: u32,
     /// Its title (the button's tooltip).
     pub title: String,
     /// The program's file, for its icon.
@@ -49,9 +52,38 @@ const NOT_BUTTONS: [&str; 5] = [
     "Windows.UI.Core.CoreWindow",
 ];
 
-/// The windows the taskbar has a button for, in its order (front to back), leaving out this
-/// process's own.
-pub fn running_windows() -> Vec<RunningWindow> {
+/// Whether one of this process's own windows is in sight (shown and not minimized), so its title
+/// bar is worth keeping up to date.
+pub fn in_sight() -> bool {
+    unsafe extern "system" fn each(hwnd: HWND, lparam: LPARAM) -> BOOL {
+        // SAFETY: lparam is the &mut bool passed below, valid until EnumWindows returns.
+        let seen = unsafe { &mut *(lparam.0 as *mut bool) };
+        // SAFETY: plain queries on a window handle from EnumWindows.
+        *seen = pid_of(hwnd) == std::process::id()
+            && unsafe {
+                IsWindowVisible(hwnd).as_bool()
+                    && !IsIconic(hwnd).as_bool()
+                    && GetWindowTextLengthW(hwnd) > 0
+            };
+        // The first one ends the search.
+        BOOL(i32::from(!*seen))
+    }
+    let mut seen = false;
+    // SAFETY: the callback only uses the address of `seen` while EnumWindows runs.
+    let _ = unsafe { EnumWindows(Some(each), LPARAM((&raw mut seen) as isize)) };
+    seen
+}
+
+fn pid_of(hwnd: HWND) -> u32 {
+    let mut pid = 0u32;
+    // SAFETY: hwnd is a window handle; pid is a valid out pointer.
+    unsafe { GetWindowThreadProcessId(hwnd, Some(&raw mut pid)) };
+    pid
+}
+
+/// The windows the taskbar has a button for, front to back, leaving out this process's own.
+/// `known`: the windows of the look before, whose programs aren't asked for again.
+pub fn running_windows(known: &[RunningWindow]) -> Vec<RunningWindow> {
     unsafe extern "system" fn each(hwnd: HWND, lparam: LPARAM) -> BOOL {
         // SAFETY: lparam is the &mut Vec passed below, valid until EnumWindows returns.
         let found = unsafe { &mut *(lparam.0 as *mut Vec<isize>) };
@@ -68,16 +100,19 @@ pub fn running_windows() -> Vec<RunningWindow> {
         .into_iter()
         .filter_map(|raw| {
             let hwnd = hwnd(raw);
-            let mut pid = 0u32;
-            // SAFETY: hwnd is a window handle; pid is a valid out pointer.
-            unsafe { GetWindowThreadProcessId(hwnd, Some(&raw mut pid)) };
+            let pid = pid_of(hwnd);
             if pid == me {
                 return None;
             }
+            let exe = known
+                .iter()
+                .find(|w| w.hwnd == raw && w.pid == pid)
+                .map_or_else(|| process_exe(pid), |w| w.exe.clone());
             Some(RunningWindow {
                 hwnd: raw,
+                pid,
                 title: title(hwnd),
-                exe: process_exe(pid),
+                exe,
             })
         })
         .collect()
@@ -286,6 +321,7 @@ pub fn taskbar_hidden() -> bool {
 /// maximized SH fills the screen), then taken off the screen so they don't come back at the
 /// screen's edge.
 pub fn hide_taskbar() {
+    HIDDEN.store(true, Ordering::Relaxed);
     set_autohide(true);
     for taskbar in taskbars() {
         // SAFETY: a plain window call on a handle.
@@ -295,12 +331,28 @@ pub fn hide_taskbar() {
 
 /// Shows the taskbars again; `autohide` is whether they hid themselves before SH hid them.
 pub fn show_taskbar(autohide: bool) {
+    HIDDEN.store(false, Ordering::Relaxed);
     for taskbar in taskbars() {
         // SAFETY: a plain window call on a handle.
         let _ = unsafe { ShowWindow(taskbar, SW_SHOWNA) };
     }
     if !autohide {
         set_autohide(false);
+    }
+}
+
+/// Whether SH hid the taskbar and hasn't shown it again.
+static HIDDEN: AtomicBool = AtomicBool::new(false);
+
+/// SH is crashing: a taskbar it hid comes back, or the user would be left without one. Waits for
+/// nothing; it stays set to hide itself, which the next start of SH or Settings puts right.
+pub fn rescue() {
+    if !HIDDEN.swap(false, Ordering::Relaxed) {
+        return;
+    }
+    for taskbar in taskbars() {
+        // SAFETY: a plain window call on a handle, handed to Explorer without waiting for it.
+        let _ = unsafe { ShowWindowAsync(taskbar, SW_SHOWNA) };
     }
 }
 
@@ -627,32 +679,4 @@ fn allow_front() {
     use windows::Win32::UI::WindowsAndMessaging::{ASFW_ANY, AllowSetForegroundWindow};
     // SAFETY: a plain call; refused when SH isn't in front, which changes nothing.
     let _ = unsafe { AllowSetForegroundWindow(ASFW_ANY) };
-}
-
-/// Opens a pinned file or program (a shortcut, an exe) as a double click on the desktop would.
-pub fn launch(path: &std::path::Path) {
-    use windows::core::HSTRING;
-    allow_front();
-    let file = HSTRING::from(path.as_os_str());
-    let dir = path.parent().map(|d| HSTRING::from(d.as_os_str()));
-    // SAFETY: plain shell call; the strings outlive it.
-    let _ = unsafe {
-        ShellExecuteW(
-            None,
-            w!("open"),
-            &file,
-            PCWSTR::null(),
-            dir.as_ref().map_or(PCWSTR::null(), |d| PCWSTR(d.as_ptr())),
-            SW_SHOWNORMAL,
-        )
-    };
-}
-
-/// Asks a window to close, as its close button would.
-pub fn close_window(raw: isize) {
-    use windows::Win32::Foundation::WPARAM;
-    use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_CLOSE};
-    allow_front();
-    // SAFETY: posting a message to a window; a window gone makes it fail, ignored.
-    let _ = unsafe { PostMessageW(Some(hwnd(raw)), WM_CLOSE, WPARAM(0), LPARAM(0)) };
 }

@@ -2534,6 +2534,11 @@ fn parent_pid(process: &Process) -> Option<u32> {
     u32::try_from(info.InheritedFromUniqueProcessId).ok()
 }
 
+/// The command line process `pid` was started with, for `brave_dock.rs` (SH).
+pub(super) fn command_line_of(pid: u32) -> Option<String> {
+    command_line(&open_kept(pid)?)
+}
+
 /// The command line `process` was started with.
 fn command_line(process: &Process) -> Option<String> {
     // A UNICODE_STRING followed by the text it points to; u64 keeps it aligned.

@@ -251,18 +251,28 @@ pub fn run() -> std::process::ExitCode {
     if args.get(1).map(String::as_str) == Some(check_listing::ARG) {
         return check_listing::run(std::env::args_os().skip(2));
     }
-    // `arke.exe --api <json>`: asks the running Arke, prints its reply and exits (`api.rs`).
-    // `--api -` reads the request from stdin: Windows PowerShell 5.1 drops the quotes inside an
-    // argument it passes to a program, so piping the JSON is the way that works everywhere.
     // SH: `SH.exe --url <link>`, SH's open command as a browser (`link_handler.rs`): the link goes
     // to the running SH (started if need be) as an API `open_url`, into a Brave tab.
-    #[cfg(windows)]
-    if args.get(1).map(String::as_str) == Some(arke_platform::windows::link_handler::URL_ARG)
+    if args.get(1).map(String::as_str) == Some(platform::programs::links::URL_ARG)
         && let Some(url) = args.get(2)
     {
         let json = serde_json::json!({ "v": api::VERSION, "cmd": "open_url", "url": url });
         return run_api_cli(&json.to_string());
     }
+    // SH: `SH.exe --dock-end <pid> <window>`: started by an SH that quits, to end a program whose
+    // close button only hides it, unless a new SH took its window in (`brave_dock.rs`).
+    if args.get(1).map(String::as_str) == Some(platform::programs::dock::END_ARG) {
+        if let (Some(Ok(pid)), Some(Ok(window))) = (
+            args.get(2).map(|a| a.parse()),
+            args.get(3).map(|a| a.parse()),
+        ) {
+            platform::programs::dock::end_if_left(pid, window);
+        }
+        return std::process::ExitCode::SUCCESS;
+    }
+    // `arke.exe --api <json>`: asks the running Arke, prints its reply and exits (`api.rs`).
+    // `--api -` reads the request from stdin: Windows PowerShell 5.1 drops the quotes inside an
+    // argument it passes to a program, so piping the JSON is the way that works everywhere.
     if args.get(1).map(String::as_str) == Some(api::ARG) {
         let json = match args.get(2).map(String::as_str) {
             Some("-") => {
@@ -490,10 +500,9 @@ fn app_main(mut args: Args) {
     }
     // SH: listed among the browsers Windows can send links to (picked in Settings › Default
     // apps), with this copy's path.
-    #[cfg(windows)]
     if let Ok(exe) = std::env::current_exe() {
         std::thread::spawn(move || {
-            arke_platform::windows::link_handler::register(&exe);
+            platform::programs::links::register(&exe);
         });
     }
     // Started by Inno Setup with Windows' RedirectionGuard on (#406): start again through the
@@ -768,8 +777,7 @@ fn app_main(mut args: Args) {
                 sys_strip::give_back_taskbar(cx);
                 // SH: docked programs go back to being windows of their own (Brave's close),
                 // none left hidden behind a window that is gone.
-                #[cfg(windows)]
-                arke_platform::windows::brave_dock::release_all();
+                platform::programs::dock::release_all();
                 platform::sys::before_quit();
                 // The process ends right after: the last lines (why it quit) go in the file first.
                 crashlog::flush(Duration::from_millis(200));

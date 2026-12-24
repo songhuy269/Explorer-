@@ -1,6 +1,7 @@
 //! SH: the settings SH adds, as rows of the table (`registry.rs`): asking before closing a window
 //! of several tabs, links in a Brave tab, the title bar's strip, staying on a tab after a drop
-//! into another program, and how many folders the sidebar's Recent section lists.
+//! into another program, when a restored tab's program starts, and how many folders the sidebar's
+//! Recent section lists.
 
 use std::borrow::Cow;
 
@@ -32,8 +33,7 @@ pub(super) fn links_in_sh(p: &Page<'_>, _: &mut Context<SettingsPanel>) -> AnyEl
         Some(t!("settings.links_in_sh_desc")),
         switch("links-in-sh", p.s.links_in_sh, |st| {
             st.links_in_sh = !st.links_in_sh;
-            #[cfg(windows)]
-            arke_platform::windows::link_handler::open_default_apps();
+            crate::platform::programs::links::open_default_apps();
         }),
     )
 }
@@ -58,6 +58,18 @@ pub(super) fn drop_out_stays(p: &Page<'_>, _: &mut Context<SettingsPanel>) -> An
         None,
         switch("drop-out-stays", p.s.drop_out_stays, |st| {
             st.drop_out_stays = !st.drop_out_stays;
+        }),
+    )
+}
+
+/// A restored tab's program starts when the tab is opened: less memory and a lighter start.
+pub(super) fn dock_when_opened(p: &Page<'_>, _: &mut Context<SettingsPanel>) -> AnyElement {
+    card(
+        Icon::Bolt,
+        t!("settings.dock_when_opened"),
+        Some(t!("settings.dock_when_opened_desc")),
+        switch("dock-when-opened", p.s.dock_when_opened, |st| {
+            st.dock_when_opened = !st.dock_when_opened;
         }),
     )
 }

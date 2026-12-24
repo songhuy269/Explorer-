@@ -5,7 +5,9 @@
 //! that fills the screen.
 //!
 //! One strip for the app ([`strip`]), drawn in each window's title bar; it reads the desktop's
-//! windows and the time once a second, off the UI thread, and redraws only when they changed.
+//! windows and the time once a second, off the UI thread, and redraws only when something it draws
+//! changed (a title is read when its tooltip shows). While none of SH's windows is in sight, or
+//! the strip is switched off, only the taskbar's state is looked after, now and then.
 //!
 //! Every call to Windows that talks to another program (bringing a window forward, a click on a
 //! notification icon, the taskbar's state) runs on a thread of its own ([`off_ui`]): such a call
@@ -25,81 +27,15 @@ use gpui::{
 use rust_i18n::t;
 
 use crate::assets::Icon;
+use crate::platform::programs::desktop as sys;
 use crate::settings::SettingsStore;
 use crate::theme;
 
-/// The desktop's side of the strip.
-#[cfg(windows)]
-mod sys {
-    pub(super) use arke_platform::windows::taskbar::{
-        RunningWindow, TrayClick, TrayIcon, activate, autohide, click_tray, clock_text,
-        hide_taskbar, open_calendar, open_panel, running_windows, show_taskbar, taskbar_hidden,
-        tray_icons,
-    };
-
-    pub(super) fn tray_pixels(icon: isize) -> Option<arke_core::thumbs::Thumbnail> {
-        arke_platform::windows::icons::hicon_pixels(icon)
-    }
-
-    pub(super) fn icon(exe: &std::path::Path, px: u32) -> Option<arke_core::thumbs::Thumbnail> {
-        arke_platform::windows::icons::file_icon(exe, px)
-    }
-}
-
-/// Elsewhere there is no taskbar: the strip shows nothing of it.
-#[cfg(not(windows))]
-mod sys {
-    #[derive(Clone, Debug, PartialEq, Eq)]
-    pub(crate) struct RunningWindow {
-        pub(crate) hwnd: isize,
-        pub(crate) title: String,
-        pub(crate) exe: Option<std::path::PathBuf>,
-    }
-    #[derive(Clone, Debug, PartialEq, Eq)]
-    pub(crate) struct TrayIcon {
-        pub(crate) toolbar: isize,
-        pub(crate) command: i32,
-        pub(crate) icon: isize,
-        pub(crate) tip: String,
-        pub(crate) system: bool,
-    }
-    #[derive(Clone, Copy)]
-    pub(crate) enum TrayClick {
-        Left,
-        Right,
-        Double,
-    }
-    pub(super) fn running_windows() -> Vec<RunningWindow> {
-        Vec::new()
-    }
-    pub(super) fn tray_icons() -> Vec<TrayIcon> {
-        Vec::new()
-    }
-    pub(super) fn activate(_: isize) {}
-    pub(super) fn click_tray(_: isize, _: i32, _: TrayClick) {}
-    pub(super) fn clock_text() -> (String, String) {
-        (String::new(), String::new())
-    }
-    pub(super) fn open_panel(_: bool) {}
-    pub(super) fn open_calendar() {}
-    pub(super) fn taskbar_hidden() -> bool {
-        false
-    }
-    pub(super) fn autohide() -> bool {
-        false
-    }
-    pub(super) fn hide_taskbar() {}
-    pub(super) fn show_taskbar(_: bool) {}
-    pub(super) fn tray_pixels(_: isize) -> Option<arke_core::thumbs::Thumbnail> {
-        None
-    }
-    pub(super) fn icon(_: &std::path::Path, _: u32) -> Option<arke_core::thumbs::Thumbnail> {
-        None
-    }
-}
-
-/// How often the strip looks at the desktop again.
+/// How often the strip looks at the desktop again, and how often while nobody sees it.
 const EVERY: Duration = Duration::from_secs(1);
+const EVERY_UNSEEN: Duration = Duration::from_secs(3);
+/// The notification area is read every so many looks: each icon takes a few questions to Explorer.
+const TRAY_EVERY: u32 = 2;
 /// The most program buttons drawn; the title bar keeps the rest of its room.
 const MAX_BUTTONS: usize = 10;
 /// The program icons' size, in physical pixels.
@@ -116,7 +52,7 @@ fn off_ui(job: impl FnOnce() + Send + 'static) {
 /// What the strip shows, as of its last look.
 #[derive(Clone, Default, PartialEq, Eq)]
 struct Snapshot {
-    /// The programs' windows.
+    /// The programs' windows, each where it was in the strip before, new ones at the end.
     windows: Vec<sys::RunningWindow>,
     /// The notification area's icons (Windows 10).
     tray: Vec<sys::TrayIcon>,
@@ -133,9 +69,112 @@ pub(crate) struct SysStrip {
     /// Each program's icon, once read (`None`: it has none, or it is being read).
     icons: HashMap<PathBuf, Option<Arc<RenderImage>>>,
     /// The notification area's icons, by handle.
-    tray_icons: HashMap<isize, Option<Arc<RenderImage>>>,
+    tray_icons: HashMap<isize, Option<TrayPicture>>,
     /// A change of the taskbar was handed to a thread and isn't seen yet.
     taskbar_busy: bool,
+}
+
+impl Snapshot {
+    /// Whether the strip draws the same for both: titles and tooltips aside, which are read as a
+    /// tooltip shows. A page or a player counting in its title redrew SH every second.
+    fn draws_as(&self, other: &Self) -> bool {
+        let windows = |s: &Self| {
+            s.windows
+                .iter()
+                .take(MAX_BUTTONS)
+                .map(|w| (w.hwnd, w.exe.clone()))
+                .collect::<Vec<_>>()
+        };
+        let tray = |s: &Self| {
+            s.tray
+                .iter()
+                .map(|t| (t.toolbar, t.command, t.icon, t.tip.is_empty()))
+                .collect::<Vec<_>>()
+        };
+        self.time == other.time
+            && self.date == other.date
+            && self.taskbar_hidden == other.taskbar_hidden
+            && windows(self) == windows(other)
+            && tray(self) == tray(other)
+    }
+}
+
+/// A notification area icon's picture, with a copy for the title bar it would vanish on.
+struct TrayPicture {
+    image: Arc<RenderImage>,
+    /// The copy, and whether it is for the dark theme or the light one.
+    copy: Option<(bool, Arc<RenderImage>)>,
+}
+
+impl TrayPicture {
+    fn new(picture: arke_core::thumbs::Thumbnail) -> Option<Self> {
+        let copy = flipped(&picture.rgba).and_then(|(for_dark, rgba)| {
+            let copy = arke_core::thumbs::Thumbnail {
+                rgba,
+                ..picture.clone()
+            };
+            Some((for_dark, crate::media::to_render_image(copy)?))
+        });
+        Some(Self {
+            image: crate::media::to_render_image(picture)?,
+            copy,
+        })
+    }
+
+    /// The picture to draw in the current theme.
+    fn shown(&self) -> Arc<RenderImage> {
+        match &self.copy {
+            Some((for_dark, copy)) if *for_dark == theme::is_dark() => Arc::clone(copy),
+            _ => Arc::clone(&self.image),
+        }
+    }
+}
+
+/// An icon (RGBA, straight alpha) that is a white glyph, drawn for a dark taskbar as Windows'
+/// own are (network, sound, battery), or a dark one for a light taskbar: the same with its grays
+/// turned round, for the title bar it can't be seen on, and whether that is the dark theme's. A
+/// mark in a color (the red cross of no network) keeps its color. `None` for any other picture.
+pub(crate) fn flipped(rgba: &[u8]) -> Option<(bool, Vec<u8>)> {
+    /// Widest spread between a pixel's channels for it to count as gray.
+    const GRAY_SPREAD: u8 = 24;
+    /// Grays from here up are light, and up to here dark.
+    const LIGHT: u8 = 168;
+    const DARK: u8 = 96;
+    let gray = |p: &[u8; 4]| {
+        let (hi, lo) = (p[0].max(p[1]).max(p[2]), p[0].min(p[1]).min(p[2]));
+        (hi - lo <= GRAY_SPREAD).then_some(hi)
+    };
+    // How much of the picture there is, and how much of it is gray, light and dark.
+    let (mut all, mut grays, mut light, mut dark) = (0u64, 0u64, 0u64, 0u64);
+    for p in rgba.as_chunks::<4>().0 {
+        let much = u64::from(p[3]);
+        all += much;
+        if let Some(value) = gray(p) {
+            grays += much;
+            light += if value >= LIGHT { much } else { 0 };
+            dark += if value <= DARK { much } else { 0 };
+        }
+    }
+    // Mostly gray (a white letter on a colored tile isn't), and nearly all of that on one side.
+    if all == 0 || grays * 10 < all * 6 {
+        return None;
+    }
+    let for_dark = if light * 10 >= grays * 9 {
+        false
+    } else if dark * 10 >= grays * 9 {
+        true
+    } else {
+        return None;
+    };
+    let mut out = rgba.to_vec();
+    for p in out.as_chunks_mut::<4>().0 {
+        if gray(p).is_some() {
+            for channel in &mut p[..3] {
+                *channel = 255 - *channel;
+            }
+        }
+    }
+    Some((for_dark, out))
 }
 
 struct StripGlobal(Entity<SysStrip>);
@@ -154,12 +193,29 @@ pub(crate) fn strip(cx: &mut App) -> Option<Entity<SysStrip>> {
     let entity = cx.new(|cx| {
         cx.spawn(
             async move |this: gpui::WeakEntity<SysStrip>, cx: &mut gpui::AsyncApp| {
+                let mut round = 0u32;
                 loop {
-                    let now = cx.background_executor().spawn(async move { look() }).await;
+                    let Ok((before, on)) = this.update(cx, |strip, cx| {
+                        let on = SettingsStore::try_global(cx)
+                            .is_none_or(|s| s.read(cx).settings.title_system);
+                        (strip.now.clone(), on)
+                    }) else {
+                        return;
+                    };
+                    let tray = round.is_multiple_of(TRAY_EVERY);
+                    let (now, seen) = cx
+                        .background_executor()
+                        .spawn(async move {
+                            let seen = on && sys::in_sight();
+                            (look(before, seen, tray), seen)
+                        })
+                        .await;
                     let Ok(()) = this.update(cx, |strip, cx| strip.take(now, cx)) else {
                         return;
                     };
-                    cx.background_executor().timer(EVERY).await;
+                    round = if seen { round.wrapping_add(1) } else { 0 };
+                    let wait = if seen { EVERY } else { EVERY_UNSEEN };
+                    cx.background_executor().timer(wait).await;
                 }
             },
         )
@@ -193,15 +249,36 @@ pub(crate) fn give_back_taskbar(cx: &App) {
     }
 }
 
-fn look() -> Snapshot {
+/// A look at the desktop. `before` is the last one, kept where it isn't looked at again: all but
+/// the taskbar while the strip isn't `seen`, the notification area unless it is its turn (`tray`).
+fn look(before: Snapshot, seen: bool, tray: bool) -> Snapshot {
+    let taskbar_hidden = sys::taskbar_hidden();
+    let autohide = sys::autohide();
+    if !seen {
+        return Snapshot {
+            taskbar_hidden,
+            autohide,
+            ..before
+        };
+    }
     let (time, date) = sys::clock_text();
+    let mut windows = sys::running_windows(&before.windows);
+    // Windows lists them front to back: the buttons would change places at every switch.
+    let place = |hwnd: isize| {
+        before
+            .windows
+            .iter()
+            .position(|w| w.hwnd == hwnd)
+            .unwrap_or(usize::MAX)
+    };
+    windows.sort_by_key(|w| place(w.hwnd));
     Snapshot {
-        windows: sys::running_windows(),
-        tray: sys::tray_icons(),
+        windows,
+        tray: if tray { sys::tray_icons() } else { before.tray },
         time,
         date,
-        taskbar_hidden: sys::taskbar_hidden(),
-        autohide: sys::autohide(),
+        taskbar_hidden,
+        autohide,
     }
 }
 
@@ -224,30 +301,56 @@ impl SysStrip {
                     let image = cx
                         .background_executor()
                         .spawn(async move {
-                            sys::icon(&path, ICON_PX).and_then(crate::media::to_render_image)
+                            sys::program_icon(&path, ICON_PX)
+                                .and_then(crate::media::to_render_image)
                         })
                         .await;
                     let _ = this.update(cx, |strip, cx| {
-                        strip.icons.insert(exe, image);
-                        cx.notify();
+                        // Its last window may have closed meanwhile.
+                        if let Some(slot) = strip.icons.get_mut(&exe) {
+                            *slot = image;
+                            cx.notify();
+                        }
                     });
                 },
             )
             .detach();
         }
         // Notification area icons: read once per handle (a program changing its icon gives a
-        // new one); handles gone are forgotten.
-        self.tray_icons
-            .retain(|handle, _| now.tray.iter().any(|t| t.icon == *handle));
+        // new one); handles gone are forgotten, their pictures too: a program drawing its icon
+        // anew all the time (a traffic or temperature meter) filled the graphics memory.
+        let gone = self
+            .tray_icons
+            .extract_if(|handle, _| !now.tray.iter().any(|t| t.icon == *handle));
+        for (_, picture) in gone {
+            if let Some(TrayPicture { image, copy }) = picture {
+                crate::media::drop_image_later(image, cx);
+                if let Some((_, copy)) = copy {
+                    crate::media::drop_image_later(copy, cx);
+                }
+            }
+        }
+        // So are the programs' that have no window any more.
+        let gone = self
+            .icons
+            .extract_if(|exe, _| !now.windows.iter().any(|w| w.exe.as_ref() == Some(exe)));
+        for (_, image) in gone {
+            if let Some(image) = image {
+                crate::media::drop_image_later(image, cx);
+            }
+        }
         for icon in now.tray.iter().map(|t| t.icon) {
             if self.tray_icons.contains_key(&icon) {
                 continue;
             }
-            let image = sys::tray_pixels(icon).and_then(crate::media::to_render_image);
-            self.tray_icons.insert(icon, image);
+            let picture = sys::tray_pixels(icon).and_then(TrayPicture::new);
+            self.tray_icons.insert(icon, picture);
         }
+        let same = self.now.draws_as(&now);
         self.now = now;
-        cx.notify();
+        if !same {
+            cx.notify();
+        }
     }
 
     /// The taskbar is hidden while SH has a window and the user hid it from SH, and shown
@@ -258,7 +361,8 @@ impl SysStrip {
             return;
         };
         let settings = &store.read(cx).settings;
-        let want = settings.taskbar_hidden && !cx.windows().is_empty();
+        // With the strip switched off there is no button to show it with again.
+        let want = settings.taskbar_hidden && settings.title_system && !cx.windows().is_empty();
         if want && !hidden {
             self.taskbar_busy = true;
             off_ui(sys::hide_taskbar);
@@ -334,6 +438,7 @@ fn separator() -> gpui::Div {
 impl Render for SysStrip {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let now = &self.now;
+        let me = cx.entity();
         // The programs' windows: a click brings one forward (restored if minimized), or
         // minimizes it when it is in front already.
         let buttons = now.windows.iter().take(MAX_BUTTONS).map(|w| {
@@ -347,7 +452,19 @@ impl Render for SysStrip {
                     Some(image) => img(image).size(theme::icon()).into_any_element(),
                     None => glyph(Icon::Window).into_any_element(),
                 })
-                .tooltip(crate::workspace::tooltip(w.title.clone()))
+                .tooltip({
+                    let me = me.clone();
+                    move |window, cx| {
+                        let title = me
+                            .read(cx)
+                            .now
+                            .windows
+                            .iter()
+                            .find(|w| w.hwnd == hwnd)
+                            .map_or_else(String::new, |w| w.title.clone());
+                        crate::workspace::tooltip(title)(window, cx)
+                    }
+                })
                 .on_click(move |_, _, cx| {
                     cx.stop_propagation();
                     off_ui(move || sys::activate(hwnd));
@@ -360,7 +477,7 @@ impl Render for SysStrip {
             .iter()
             .enumerate()
             .filter_map(|(ix, t)| {
-                let image = self.tray_icons.get(&t.icon).cloned().flatten()?;
+                let image = self.tray_icons.get(&t.icon)?.as_ref()?.shown();
                 let (toolbar, command) = (t.toolbar, t.command);
                 let button = div()
                     .id(("sys-tray", ix))
@@ -390,8 +507,18 @@ impl Render for SysStrip {
                 Some(if t.tip.is_empty() {
                     button.into_any_element()
                 } else {
+                    let me = me.clone();
                     button
-                        .tooltip(crate::workspace::tooltip(t.tip.clone()))
+                        .tooltip(move |window, cx| {
+                            let tip = me
+                                .read(cx)
+                                .now
+                                .tray
+                                .iter()
+                                .find(|t| t.toolbar == toolbar && t.command == command)
+                                .map_or_else(String::new, |t| t.tip.clone());
+                            crate::workspace::tooltip(tip)(window, cx)
+                        })
                         .into_any_element()
                 })
             })

@@ -127,7 +127,7 @@ settings! {
         whats_new_previewed open_with_extra autostart start_menu start_menu_offered
         onboarding_done onboarding_offered
         sidebar_recent confirm_close_tabs drop_out_stays title_system taskbar_hidden
-        taskbar_autohide_before tasks_exe links_in_sh;
+        taskbar_autohide_before tasks_exe links_in_sh dock_when_opened;
     lenient:
         tab_layout tab_strip_place new_tab last_tab density search_default theme dark_shade accent
         tint material copy_path_style start_location sort_by folders default_view nav_scope

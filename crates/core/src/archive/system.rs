@@ -3,8 +3,8 @@
 //! Three ways in, best first (7-Zip added by SH):
 //! 1. `archiveint.dll` (Windows 11 23H2 and later), loaded in-process ([`super::libarchive`]).
 //!    Names come back as UTF-16, so every name survives.
-//! 2. 7-Zip's `7z.exe`, when it is installed ([`super::sevenzip_cli`]): reads RAR5 and the rest
-//!    on Windows without the DLL.
+//! 2. For RAR, 7-Zip's `7z.exe` when it is installed ([`super::sevenzip_cli`]): reads RAR5 on
+//!    Windows without the DLL. Not for the compressed tars: 7-Zip shows only the tar inside.
 //! 3. `tar.exe` (Windows 10 1803 and later, Server 2019+; [`super::bsdtar`]). Its front end
 //!    converts names to the ANSI code page: names that don't fit are skipped by `-x` and crash
 //!    re-encoding, and older builds lack RAR5, xz and zstd. Used only when neither is there.
@@ -31,7 +31,9 @@ pub(super) fn list(
             return super::libarchive::list(api, kind, path, max, decode_legacy);
         }
         // SH: 7-Zip when installed reads RAR5, which older Windows' tar.exe doesn't.
-        if let Some(seven) = super::sevenzip_cli::seven_zip() {
+        if kind == ArchiveKind::Rar
+            && let Some(seven) = super::sevenzip_cli::seven_zip()
+        {
             return super::sevenzip_cli::list(&seven, kind, path, max);
         }
         if let Some(tar) = super::bsdtar::tar_exe() {
@@ -57,6 +59,11 @@ pub(super) fn scan(
     {
         if let Some(api) = super::libarchive::api() {
             return super::libarchive::scan(api, kind, path, watch, decode_legacy, each);
+        }
+        if kind == ArchiveKind::Rar
+            && let Some(seven) = super::sevenzip_cli::seven_zip()
+        {
+            return super::sevenzip_cli::scan(&seven, kind, path, watch, each);
         }
         if let Some(tar) = super::bsdtar::tar_exe() {
             return super::bsdtar::scan(&tar, kind, path, watch, decode_legacy, each);
@@ -92,12 +99,10 @@ pub(super) fn extract(
         if let Some(api) = super::libarchive::api() {
             return super::libarchive::extract(api, kind, archive, places, opts);
         }
-        // SH: 7-Zip takes out a whole archive into a folder (RAR5 on Windows without the DLL);
-        // a pick of entries, or one file to look at, goes to tar.exe as before.
-        if let (super::Dest::Folder(dest, _), None) = (places.dest, places.wanted)
+        if kind == ArchiveKind::Rar
             && let Some(seven) = super::sevenzip_cli::seven_zip()
         {
-            return super::sevenzip_cli::extract(&seven, kind, archive, dest, opts);
+            return super::sevenzip_cli::extract(&seven, kind, archive, places, opts);
         }
         if let Some(tar) = super::bsdtar::tar_exe() {
             return super::bsdtar::extract(&tar, kind, archive, places, opts);

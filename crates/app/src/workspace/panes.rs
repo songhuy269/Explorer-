@@ -542,16 +542,20 @@ impl Workspace {
         }
     }
 
+    /// The dragged tab, where it can be dropped beside the active one: not itself, not split, and
+    /// room for a pane.
+    pub(super) fn split_zone_tab(&self) -> Option<usize> {
+        let from = self.tab_drag.tab?;
+        (from != self.active
+            && self.tabs.get(from).is_some_and(|t| !t.is_split())
+            && self.tabs[self.active].panes.len() < MAX_PANES)
+            .then_some(from)
+    }
+
     /// While dragging a tab over the content area, the right half is a drop zone for split view (Arc's split gesture).
     pub(super) fn render_split_drop_zone(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let from = self.tab_drag.tab?;
+        let from = self.split_zone_tab()?;
         let into = self.active;
-        if from == into
-            || self.tabs.get(from).is_none_or(Tab::is_split)
-            || self.tabs[into].panes.len() >= MAX_PANES
-        {
-            return None;
-        }
         let title = self.tabs[from].view().read(cx).tab_title();
         Some(
             div()

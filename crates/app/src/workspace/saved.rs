@@ -490,7 +490,10 @@ impl Workspace {
                     .update(cx, |e, _| e.restore_expanded(path.clone(), names));
             }
         }
-        Some(tab.id)
+        let id = tab.id;
+        // SH: a saved workspace has its programs' tabs too.
+        self.restore_docks(ix, saved, window, cx);
+        Some(id)
     }
 }
 

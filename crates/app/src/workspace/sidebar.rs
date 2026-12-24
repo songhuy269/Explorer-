@@ -89,6 +89,8 @@ pub(super) enum SidebarAction {
     /// "Show all as list" in the Favorites heading's menu, checked while every favorite is a row
     /// of the list (`true`): picked, they all go to the list, or back to the tiles (#924).
     FavoritesAsList(bool),
+    /// SH: hides the Recent section, or shows it again.
+    HideRecent(bool),
     /// A folder picked in the back or forward button's menu: `steps` down that pane's history,
     /// where `loc` was when the menu opened.
     HistoryJump {

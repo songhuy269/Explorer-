@@ -85,8 +85,16 @@ impl Sidebar {
                 this.toggle_section(section, cx);
             })
             .group(id)
-            // Where the layout editor finds the section (`layout/marks.rs`).
-            .map(|d| crate::layout::marks::mark(d, Mark::Item(Item::of_section(section))))
+            // Where the layout editor finds the section (`layout/marks.rs`). Not Recent (SH), a
+            // part of the favorites: two places under one name had the editor draw the window
+            // again and again without end, each frame finding the other one.
+            .map(|d| {
+                if section == SidebarSection::Recent {
+                    d
+                } else {
+                    crate::layout::marks::mark(d, Mark::Item(Item::of_section(section)))
+                }
+            })
             .relative()
             .flex()
             .flex_none()
@@ -256,7 +264,8 @@ fn heading_row(section: SidebarSection, collapsed: bool) -> NavRow {
         })),
         menu: Some(Rc::new(move |_, cx| section_menu(section, cx))),
         pin: None,
-        section: Some(Item::of_section(section)),
+        // Recent moves with the favorites (SH).
+        section: (section != SidebarSection::Recent).then(|| Item::of_section(section)),
     }
 }
 
@@ -264,6 +273,15 @@ fn heading_row(section: SidebarSection, collapsed: bool) -> NavRow {
 /// where it can (R-2), then the menu of the sidebar's empty space, so a hidden section can be
 /// brought back from any heading (#465).
 pub(in crate::workspace) fn section_menu(section: SidebarSection, cx: &App) -> Vec<SidebarRow> {
+    // SH: Recent's own Hide, not the favorites' it sits under.
+    if section == SidebarSection::Recent {
+        let mut items = vec![row(
+            t!("layout.hide_item", name = t!("sidebar.recent")),
+            SidebarAction::HideRecent(true),
+        )];
+        items.extend(Workspace::sidebar_space_menu(cx));
+        return items;
+    }
     item_menu(Item::of_section(section), cx)
 }
 
@@ -313,6 +331,13 @@ impl Workspace {
             t!("sidebar.follow_folder"),
             SidebarAction::ToggleFollow(follow),
         ));
+        // SH: Recent isn't one of the items "Show hidden items" lists.
+        if section_hidden(SidebarSection::Recent, cx) {
+            items.push(row(
+                t!("sidebar.show_recent"),
+                SidebarAction::HideRecent(false),
+            ));
+        }
         items
     }
 

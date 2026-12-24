@@ -10,6 +10,7 @@ ctx.add_pane:
   es: Añadir un tercer panel
   pt-BR: Adicionar um terceiro painel
   ja: 3 つ目のペインを追加
+  vi: "Thêm ô thứ ba"
 ctx.split_fewer:
   en: "Back to two panes"
   zh-TW: "回到兩個窗格"
@@ -18,6 +19,7 @@ ctx.split_fewer:
   es: Volver a dos paneles
   pt-BR: Voltar a dois painéis
   ja: 2 つのペインに戻す
+  vi: "Quay lại hai ô"
 sys.hide_taskbar:
   en: "Hide the Windows taskbar"
   zh-TW: "隱藏 Windows 工作列"
@@ -26,6 +28,7 @@ sys.hide_taskbar:
   es: "Ocultar la barra de tareas de Windows"
   pt-BR: "Ocultar a barra de tarefas do Windows"
   ja: "Windows のタスク バーを隠す"
+  vi: "Ẩn thanh tác vụ của Windows"
 sys.show_taskbar:
   en: "Show the Windows taskbar"
   zh-TW: "顯示 Windows 工作列"
@@ -34,6 +37,7 @@ sys.show_taskbar:
   es: "Mostrar la barra de tareas de Windows"
   pt-BR: "Mostrar a barra de tarefas do Windows"
   ja: "Windows のタスク バーを表示"
+  vi: "Hiện thanh tác vụ của Windows"
 sys.quick_settings:
   en: "Network, sound and quick settings"
   zh-TW: "網路、音效與快速設定"
@@ -42,6 +46,7 @@ sys.quick_settings:
   es: "Red, sonido y configuración rápida"
   pt-BR: "Rede, som e configurações rápidas"
   ja: "ネットワーク、サウンド、クイック設定"
+  vi: "Mạng, âm thanh và cài đặt nhanh"
 sys.calendar:
   en: "Calendar and notifications"
   zh-TW: "行事曆與通知"
@@ -50,6 +55,7 @@ sys.calendar:
   es: "Calendario y notificaciones"
   pt-BR: "Calendário e notificações"
   ja: "カレンダーと通知"
+  vi: "Lịch và thông báo"
 settings.title_system:
   en: "Clock, open programs and taskbar button in the title bar"
   zh-TW: "標題列顯示時鐘、執行中的程式與工作列按鈕"
@@ -58,6 +64,7 @@ settings.title_system:
   es: "Reloj, programas abiertos y botón de la barra de tareas en la barra de título"
   pt-BR: "Relógio, programas abertos e botão da barra de tarefas na barra de título"
   ja: "タイトル バーに時計、実行中のプログラム、タスク バー ボタン"
+  vi: "Hiện đồng hồ, chương trình đang mở và nút thanh tác vụ trên thanh tiêu đề"
 browser.refresh:
   en: "Show %{app} again"
   zh-TW: "重新顯示 %{app}"
@@ -66,6 +73,7 @@ browser.refresh:
   es: "Volver a mostrar %{app}"
   pt-BR: "Mostrar %{app} de novo"
   ja: "%{app} を再表示"
+  vi: "Hiện lại %{app}"
 sidebar.split_with_active:
   en: "Show beside the current tab"
   zh-TW: "在目前分頁旁顯示"
@@ -74,38 +82,7 @@ sidebar.split_with_active:
   es: "Mostrar junto a la pestaña actual"
   pt-BR: "Mostrar ao lado da aba atual"
   ja: "現在のタブの横に表示"
-sys.unpin:
-  en: "Unpin from the title bar"
-  zh-TW: "從標題列取消釘選"
-  zh-CN: "从标题栏取消固定"
-  de: "Von der Titelleiste lösen"
-  es: "Desanclar de la barra de título"
-  pt-BR: "Desafixar da barra de título"
-  ja: "タイトル バーからピン留めを外す"
-sys.pin:
-  en: "Pin to the title bar"
-  zh-TW: "釘選到標題列"
-  zh-CN: "固定到标题栏"
-  de: "An die Titelleiste anheften"
-  es: "Anclar a la barra de título"
-  pt-BR: "Fixar na barra de título"
-  ja: "タイトル バーにピン留め"
-sys.close_window:
-  en: "Close window"
-  zh-TW: "關閉視窗"
-  zh-CN: "关闭窗口"
-  de: "Fenster schließen"
-  es: "Cerrar ventana"
-  pt-BR: "Fechar janela"
-  ja: "ウィンドウを閉じる"
-sys.close_windows:
-  en: "Close all windows"
-  zh-TW: "關閉所有視窗"
-  zh-CN: "关闭所有窗口"
-  de: "Alle Fenster schließen"
-  es: "Cerrar todas las ventanas"
-  pt-BR: "Fechar todas as janelas"
-  ja: "すべてのウィンドウを閉じる"
+  vi: "Hiện cạnh tab đang mở"
 browser.tasks_missing:
   en: "\"Quản lý công việc\" wasn't found. Pick its program file (QuanLyCongViec_App….exe) once."
   zh-TW: "找不到「Quản lý công việc」。請選擇一次它的程式檔 (QuanLyCongViec_App….exe)。"
@@ -114,6 +91,7 @@ browser.tasks_missing:
   es: "No se encontró «Quản lý công việc». Elija una vez su archivo de programa (QuanLyCongViec_App….exe)."
   pt-BR: "\"Quản lý công việc\" não foi encontrado. Escolha uma vez o arquivo do programa (QuanLyCongViec_App….exe)."
   ja: "「Quản lý công việc」が見つかりません。プログラム ファイル (QuanLyCongViec_App….exe) を一度選んでください。"
+  vi: "Không tìm thấy \"Quản lý công việc\". Hãy chọn file chương trình (QuanLyCongViec_App….exe) một lần."
 browser.tasks_pick:
   en: "Pick the program file…"
   zh-TW: "選擇程式檔…"
@@ -122,6 +100,7 @@ browser.tasks_pick:
   es: "Elegir el archivo del programa…"
   pt-BR: "Escolher o arquivo do programa…"
   ja: "プログラム ファイルを選ぶ…"
+  vi: "Chọn file chương trình…"
 settings.links_in_sh:
   en: "Open web links in a Brave tab in SH"
   zh-TW: "在 SH 的 Brave 分頁中開啟網頁連結"
@@ -130,6 +109,7 @@ settings.links_in_sh:
   es: "Abrir enlaces web en una pestaña de Brave en SH"
   pt-BR: "Abrir links da web em uma aba do Brave no SH"
   ja: "Web リンクを SH の Brave タブで開く"
+  vi: "Mở liên kết web trong tab Brave của SH"
 settings.links_in_sh_desc:
   en: "Windows' Default apps opens: pick SH as the web browser (or another one to turn this off)."
   zh-TW: "將開啟 Windows 的預設應用程式：選擇 SH 作為網頁瀏覽器 (或選擇其他瀏覽器以關閉)。"
@@ -138,6 +118,7 @@ settings.links_in_sh_desc:
   es: "Se abren las aplicaciones predeterminadas de Windows: elija SH como navegador web (u otro para desactivarlo)."
   pt-BR: "Os aplicativos padrão do Windows abrem: escolha o SH como navegador (ou outro para desativar)."
   ja: "Windows の既定のアプリが開きます。Web ブラウザーとして SH を選んでください (オフにするには別のものを選択)。"
+  vi: "Windows sẽ mở mục Ứng dụng mặc định: chọn SH làm trình duyệt web (hoặc chọn trình duyệt khác để tắt)."
 preview.model.format:
   en: "Format"
   zh-TW: "格式"
@@ -146,6 +127,7 @@ preview.model.format:
   es: "Formato"
   pt-BR: "Formato"
   ja: "形式"
+  vi: "Định dạng"
 preview.model.triangles:
   en: "Triangles"
   zh-TW: "三角形"
@@ -154,6 +136,7 @@ preview.model.triangles:
   es: "Triángulos"
   pt-BR: "Triângulos"
   ja: "三角形"
+  vi: "Số tam giác"
 preview.model.bounds:
   en: "Size (W × D × H)"
   zh-TW: "尺寸（寬 × 深 × 高）"
@@ -162,6 +145,7 @@ preview.model.bounds:
   es: "Tamaño (an × pr × al)"
   pt-BR: "Tamanho (L × P × A)"
   ja: "サイズ（幅 × 奥行 × 高さ）"
+  vi: "Kích thước (R × S × C)"
 preview.model.area:
   en: "Surface area"
   zh-TW: "表面積"
@@ -170,6 +154,7 @@ preview.model.area:
   es: "Área de superficie"
   pt-BR: "Área de superfície"
   ja: "表面積"
+  vi: "Diện tích bề mặt"
 preview.model.volume:
   en: "Volume"
   zh-TW: "體積"
@@ -178,6 +163,7 @@ preview.model.volume:
   es: "Volumen"
   pt-BR: "Volume"
   ja: "体積"
+  vi: "Thể tích"
 preview.model.title:
   en: "Title"
   zh-TW: "標題"
@@ -186,6 +172,7 @@ preview.model.title:
   es: "Título"
   pt-BR: "Título"
   ja: "タイトル"
+  vi: "Tiêu đề"
 preview.model.author:
   en: "Author"
   zh-TW: "作者"
@@ -194,6 +181,7 @@ preview.model.author:
   es: "Autor"
   pt-BR: "Autor"
   ja: "作成者"
+  vi: "Tác giả"
 preview.model.saved_by:
   en: "Last saved by"
   zh-TW: "上次儲存者"
@@ -202,6 +190,7 @@ preview.model.saved_by:
   es: "Guardado por última vez por"
   pt-BR: "Salvo pela última vez por"
   ja: "最終保存者"
+  vi: "Người lưu cuối"
 preview.model.saved:
   en: "Last saved"
   zh-TW: "上次儲存"
@@ -210,6 +199,7 @@ preview.model.saved:
   es: "Guardado por última vez"
   pt-BR: "Salvo pela última vez"
   ja: "最終保存日時"
+  vi: "Lưu lần cuối"
 preview.model.revit_version:
   en: "Revit version"
   zh-TW: "Revit 版本"
@@ -218,6 +208,7 @@ preview.model.revit_version:
   es: "Versión de Revit"
   pt-BR: "Versão do Revit"
   ja: "Revit バージョン"
+  vi: "Phiên bản Revit"
 preview.model.build:
   en: "Build"
   zh-TW: "組建"
@@ -226,6 +217,7 @@ preview.model.build:
   es: "Compilación"
   pt-BR: "Compilação"
   ja: "ビルド"
+  vi: "Bản dựng"
 preview.model.worksharing:
   en: "Worksharing"
   zh-TW: "工作共用"
@@ -234,6 +226,7 @@ preview.model.worksharing:
   es: "Trabajo compartido"
   pt-BR: "Compartilhamento de trabalho"
   ja: "ワークシェアリング"
+  vi: "Chia sẻ công việc"
 preview.model.central_model:
   en: "Central model"
   zh-TW: "中央模型"
@@ -242,6 +235,7 @@ preview.model.central_model:
   es: "Modelo central"
   pt-BR: "Modelo central"
   ja: "中央モデル"
+  vi: "Mô hình trung tâm"
 preview.model.saved_path:
   en: "Last saved at"
   zh-TW: "上次儲存位置"
@@ -250,6 +244,7 @@ preview.model.saved_path:
   es: "Última ubicación guardada"
   pt-BR: "Último local salvo"
   ja: "最終保存場所"
+  vi: "Nơi lưu lần cuối"
 preview.model.locale:
   en: "Language when saved"
   zh-TW: "儲存時的語言"
@@ -258,6 +253,7 @@ preview.model.locale:
   es: "Idioma al guardar"
   pt-BR: "Idioma ao salvar"
   ja: "保存時の言語"
+  vi: "Ngôn ngữ khi lưu"
 preview.model.dwg_version:
   en: "DWG version"
   zh-TW: "DWG 版本"
@@ -266,6 +262,7 @@ preview.model.dwg_version:
   es: "Versión de DWG"
   pt-BR: "Versão do DWG"
   ja: "DWG バージョン"
+  vi: "Phiên bản DWG"
 preview.model.sketchup_version:
   en: "Saved with"
   zh-TW: "儲存版本"
@@ -274,6 +271,7 @@ preview.model.sketchup_version:
   es: "Guardado con"
   pt-BR: "Salvo com"
   ja: "保存したバージョン"
+  vi: "Lưu bằng"
 preview.model.ifc_schema:
   en: "IFC schema"
   zh-TW: "IFC 結構描述"
@@ -282,6 +280,7 @@ preview.model.ifc_schema:
   es: "Esquema IFC"
   pt-BR: "Esquema IFC"
   ja: "IFC スキーマ"
+  vi: "Lược đồ IFC"
 preview.model.ifc_project:
   en: "Project"
   zh-TW: "專案"
@@ -290,6 +289,7 @@ preview.model.ifc_project:
   es: "Proyecto"
   pt-BR: "Projeto"
   ja: "プロジェクト"
+  vi: "Dự án"
 preview.model.ifc_site:
   en: "Site"
   zh-TW: "基地"
@@ -298,6 +298,7 @@ preview.model.ifc_site:
   es: "Emplazamiento"
   pt-BR: "Terreno"
   ja: "敷地"
+  vi: "Khu đất"
 preview.model.ifc_building:
   en: "Building"
   zh-TW: "建築物"
@@ -306,6 +307,7 @@ preview.model.ifc_building:
   es: "Edificio"
   pt-BR: "Edifício"
   ja: "建物"
+  vi: "Công trình"
 preview.model.ifc_application:
   en: "Exported from"
   zh-TW: "匯出自"
@@ -314,6 +316,7 @@ preview.model.ifc_application:
   es: "Exportado desde"
   pt-BR: "Exportado de"
   ja: "エクスポート元"
+  vi: "Xuất từ"
 preview.model.ifc_preprocessor:
   en: "Exporter"
   zh-TW: "匯出程式"
@@ -322,6 +325,7 @@ preview.model.ifc_preprocessor:
   es: "Exportador"
   pt-BR: "Exportador"
   ja: "エクスポーター"
+  vi: "Bộ xuất"
 preview.model.organization:
   en: "Organization"
   zh-TW: "組織"
@@ -330,6 +334,7 @@ preview.model.organization:
   es: "Organización"
   pt-BR: "Organização"
   ja: "組織"
+  vi: "Tổ chức"
 preview.model.ifc_timestamp:
   en: "Exported"
   zh-TW: "匯出時間"
@@ -338,6 +343,7 @@ preview.model.ifc_timestamp:
   es: "Exportado el"
   pt-BR: "Exportado em"
   ja: "エクスポート日時"
+  vi: "Ngày xuất"
 preview.model.ifc_view:
   en: "Model view"
   zh-TW: "模型檢視"
@@ -346,6 +352,7 @@ preview.model.ifc_view:
   es: "Vista del modelo"
   pt-BR: "Vista do modelo"
   ja: "モデルビュー"
+  vi: "Kiểu mô hình"
 preview.model.ifc_entities:
   en: "Entities"
   zh-TW: "實體"
@@ -354,6 +361,7 @@ preview.model.ifc_entities:
   es: "Entidades"
   pt-BR: "Entidades"
   ja: "エンティティ"
+  vi: "Số đối tượng"
 preview.model.tekla_model:
   en: "Model"
   zh-TW: "模型"
@@ -362,6 +370,7 @@ preview.model.tekla_model:
   es: "Modelo"
   pt-BR: "Modelo"
   ja: "モデル"
+  vi: "Mô hình"
 preview.model.drawings:
   en: "Drawings"
   zh-TW: "圖面"
@@ -370,6 +379,7 @@ preview.model.drawings:
   es: "Planos"
   pt-BR: "Desenhos"
   ja: "図面"
+  vi: "Bản vẽ"
 preview.model.drawings_ga:
   en: "General arrangement drawings"
   zh-TW: "總配置圖"
@@ -378,6 +388,7 @@ preview.model.drawings_ga:
   es: "Planos de conjunto general"
   pt-BR: "Desenhos de arranjo geral"
   ja: "一般図"
+  vi: "Bản vẽ bố trí chung (GA)"
 preview.model.drawings_assembly:
   en: "Assembly drawings"
   zh-TW: "組立圖"
@@ -386,6 +397,7 @@ preview.model.drawings_assembly:
   es: "Planos de conjunto"
   pt-BR: "Desenhos de montagem"
   ja: "製品図"
+  vi: "Bản vẽ cụm cấu kiện"
 preview.model.drawings_single:
   en: "Single-part drawings"
   zh-TW: "單一零件圖"
@@ -394,6 +406,7 @@ preview.model.drawings_single:
   es: "Planos de pieza"
   pt-BR: "Desenhos de peça"
   ja: "単品図"
+  vi: "Bản vẽ chi tiết đơn"
 preview.model.drawings_cast_unit:
   en: "Cast unit drawings"
   zh-TW: "澆置單元圖"
@@ -402,6 +415,7 @@ preview.model.drawings_cast_unit:
   es: "Planos de unidad de hormigón"
   pt-BR: "Desenhos de unidade moldada"
   ja: "打設単位図"
+  vi: "Bản vẽ cấu kiện đúc"
 preview.model.drawings_multi:
   en: "Multi-drawings"
   zh-TW: "多重圖面"
@@ -410,6 +424,7 @@ preview.model.drawings_multi:
   es: "Planos múltiples"
   pt-BR: "Desenhos múltiplos"
   ja: "マルチ図面"
+  vi: "Bản vẽ tổng hợp"
 sidebar.recent:
   en: "Recent"
   zh-TW: "最近"
@@ -418,6 +433,7 @@ sidebar.recent:
   es: "Recientes"
   pt-BR: "Recentes"
   ja: "最近使用"
+  vi: "Gần đây"
 settings.sidebar_recent:
   en: "Recent folders in the sidebar"
   zh-TW: "側邊欄的最近資料夾"
@@ -426,14 +442,7 @@ settings.sidebar_recent:
   es: "Carpetas recientes en la barra lateral"
   pt-BR: "Pastas recentes na barra lateral"
   ja: "サイドバーの最近使ったフォルダー"
-browser.title:
-  en: "Brave"
-  zh-TW: "Brave"
-  zh-CN: "Brave"
-  de: "Brave"
-  es: "Brave"
-  pt-BR: "Brave"
-  ja: "Brave"
+  vi: "Số thư mục gần đây ở thanh bên"
 browser.new_tab:
   en: "New %{app} tab"
   zh-TW: "新增 %{app} 分頁"
@@ -442,6 +451,7 @@ browser.new_tab:
   es: "Nueva pestaña de %{app}"
   pt-BR: "Nova aba do %{app}"
   ja: "新しい %{app} タブ"
+  vi: "Tab %{app} mới"
 browser.opening:
   en: "Opening %{app}…"
   zh-TW: "正在開啟 %{app}…"
@@ -450,6 +460,7 @@ browser.opening:
   es: "Abriendo %{app}…"
   pt-BR: "Abrindo %{app}…"
   ja: "%{app} を開いています…"
+  vi: "Đang mở %{app}…"
 browser.no_brave:
   en: "%{app} isn't installed on this computer."
   zh-TW: "這部電腦未安裝 %{app}。"
@@ -458,6 +469,7 @@ browser.no_brave:
   es: "%{app} no está instalado en este equipo."
   pt-BR: "%{app} não está instalado neste computador."
   ja: "このコンピューターには %{app} がインストールされていません。"
+  vi: "Máy này chưa cài %{app}."
 browser.failed:
   en: "%{app}'s window couldn't be opened here."
   zh-TW: "無法在此開啟 %{app} 視窗。"
@@ -466,6 +478,7 @@ browser.failed:
   es: "No se pudo abrir la ventana de %{app} aquí."
   pt-BR: "Não foi possível abrir a janela do %{app} aqui."
   ja: "ここで %{app} のウィンドウを開けませんでした。"
+  vi: "Không mở được cửa sổ %{app} ở đây."
 browser.try_again:
   en: "Try again"
   zh-TW: "再試一次"
@@ -474,6 +487,7 @@ browser.try_again:
   es: "Reintentar"
   pt-BR: "Tentar novamente"
   ja: "再試行"
+  vi: "Thử lại"
 browser.closed:
   en: "%{app} was closed."
   zh-TW: "%{app} 已關閉。"
@@ -482,6 +496,7 @@ browser.closed:
   es: "%{app} se cerró."
   pt-BR: "O %{app} foi fechado."
   ja: "%{app} は閉じられました。"
+  vi: "%{app} đã đóng."
 browser.open_again:
   en: "Open %{app} again"
   zh-TW: "重新開啟 %{app}"
@@ -490,6 +505,7 @@ browser.open_again:
   es: "Abrir %{app} de nuevo"
   pt-BR: "Abrir o %{app} novamente"
   ja: "%{app} をもう一度開く"
+  vi: "Mở lại %{app}"
 preview.model.units:
   en: "Units"
   zh-TW: "單位"
@@ -498,6 +514,7 @@ preview.model.units:
   es: "Unidades"
   pt-BR: "Unidades"
   ja: "単位"
+  vi: "Đơn vị"
 preview.model.entities:
   en: "Objects"
   zh-TW: "物件"
@@ -506,6 +523,7 @@ preview.model.entities:
   es: "Objetos"
   pt-BR: "Objetos"
   ja: "オブジェクト"
+  vi: "Số đối tượng"
 preview.model.layers:
   en: "Layers"
   zh-TW: "圖層"
@@ -514,6 +532,7 @@ preview.model.layers:
   es: "Capas"
   pt-BR: "Camadas"
   ja: "画層"
+  vi: "Số lớp"
 preview.model.blocks:
   en: "Blocks"
   zh-TW: "圖塊"
@@ -522,6 +541,7 @@ preview.model.blocks:
   es: "Bloques"
   pt-BR: "Blocos"
   ja: "ブロック"
+  vi: "Số khối"
 settings.drop_out_stays:
   en: "After dropping files in another tab's program (Brave), stay on that tab"
   zh-TW: "將檔案放入其他分頁的程式 (Brave) 後，停留在該分頁"
@@ -530,14 +550,7 @@ settings.drop_out_stays:
   es: "Tras soltar archivos en otra pestaña (Brave), quedarse en ella"
   pt-BR: "Após soltar arquivos em outra aba (Brave), permanecer nela"
   ja: "別タブのプログラム (Brave) にドロップした後、そのタブに留まる"
-browser.new_claude_tab:
-  en: "New Claude tab"
-  zh-TW: "新增 Claude 分頁"
-  zh-CN: "新建 Claude 标签页"
-  de: "Neuer Claude-Tab"
-  es: "Nueva pestaña de Claude"
-  pt-BR: "Nova aba do Claude"
-  ja: "新しい Claude タブ"
+  vi: "Sau khi thả file vào ứng dụng ở tab khác (Brave), ở lại tab đó"
 browser.start_first:
   en: "%{app} isn't running. Open %{app}, then press Try again."
   zh-TW: "%{app} 未在執行。請開啟 %{app}，再按「再試一次」。"
@@ -546,6 +559,7 @@ browser.start_first:
   es: "%{app} no se está ejecutando. Abra %{app} y pulse Reintentar."
   pt-BR: "O %{app} não está em execução. Abra o %{app} e clique em Tentar novamente."
   ja: "%{app} が実行されていません。%{app} を開いてから「再試行」を押してください。"
+  vi: "%{app} chưa chạy. Mở %{app}, rồi bấm Thử lại."
 browser.apps:
   en: "Open an app in a tab (Claude, ChatGPT, Zalo, PowerShell)"
   zh-TW: "在分頁中開啟應用程式 (Claude、ChatGPT、Zalo、PowerShell)"
@@ -554,6 +568,7 @@ browser.apps:
   es: "Abrir una app en una pestaña (Claude, ChatGPT, Zalo, PowerShell)"
   pt-BR: "Abrir um app em uma aba (Claude, ChatGPT, Zalo, PowerShell)"
   ja: "アプリをタブで開く (Claude、ChatGPT、Zalo、PowerShell)"
+  vi: "Mở ứng dụng trong tab (Claude, ChatGPT, Zalo, Notepad++…)"
 settings.confirm_close_tabs:
   en: "Ask before closing a window with several tabs"
   zh-TW: "關閉含多個分頁的視窗前先詢問"
@@ -562,6 +577,7 @@ settings.confirm_close_tabs:
   es: "Preguntar antes de cerrar una ventana con varias pestañas"
   pt-BR: "Perguntar antes de fechar uma janela com várias abas"
   ja: "複数のタブがあるウィンドウを閉じる前に確認する"
+  vi: "Hỏi trước khi đóng cửa sổ có nhiều tab"
 close_tabs.question:
   en: "Close %{count} tabs?"
   zh-TW: "要關閉 %{count} 個分頁嗎？"
@@ -570,6 +586,7 @@ close_tabs.question:
   es: "¿Cerrar %{count} pestañas?"
   pt-BR: "Fechar %{count} abas?"
   ja: "%{count} 個のタブを閉じますか？"
+  vi: "Đóng %{count} tab?"
 close_tabs.detail:
   en: "With Last tabs under Settings › Startup, they open again next time."
   zh-TW: "若在「設定 › 啟動」選擇「上次的分頁」，下次會再開啟它們。"
@@ -578,6 +595,7 @@ close_tabs.detail:
   es: "Con «Últimas pestañas» en Configuración › Inicio, se abren de nuevo la próxima vez."
   pt-BR: "Com “Últimas abas” em Configurações › Inicialização, elas abrem de novo da próxima vez."
   ja: "「設定 › 起動」で「前回のタブ」を選ぶと、次回また開きます。"
+  vi: "Nếu chọn Các tab lần trước ở Cài đặt › Khởi động, lần sau chúng sẽ mở lại."
 close_tabs.close:
   en: "Close"
   zh-TW: "關閉"
@@ -586,6 +604,7 @@ close_tabs.close:
   es: "Cerrar"
   pt-BR: "Fechar"
   ja: "閉じる"
+  vi: "Đóng"
 close_tabs.cancel:
   en: "Cancel"
   zh-TW: "取消"
@@ -594,6 +613,7 @@ close_tabs.cancel:
   es: "Cancelar"
   pt-BR: "Cancelar"
   ja: "キャンセル"
+  vi: "Huỷ"
 browser.powershell_admin:
   en: "PowerShell (Admin)"
   zh-TW: "PowerShell (系統管理員)"
@@ -602,3 +622,31 @@ browser.powershell_admin:
   es: "PowerShell (Administrador)"
   pt-BR: "PowerShell (Administrador)"
   ja: "PowerShell (管理者)"
+  vi: "PowerShell (quyền quản trị)"
+settings.dock_when_opened:
+  en: "Start an app of the last session only when its tab is opened"
+  zh-TW: "上次工作階段的應用程式僅在開啟其分頁時才啟動"
+  zh-CN: "上次会话的应用仅在打开其标签页时才启动"
+  de: "Eine App der letzten Sitzung erst starten, wenn ihr Tab geöffnet wird"
+  es: "Iniciar una app de la última sesión solo al abrir su pestaña"
+  pt-BR: "Iniciar um app da última sessão só quando a aba dele for aberta"
+  ja: "前回のアプリは、そのタブを開いたときにだけ起動する"
+  vi: "Chỉ mở ứng dụng của lần trước khi bấm vào tab của nó"
+settings.dock_when_opened_desc:
+  en: "SH starts lighter and uses less memory; messages (Zalo) don't arrive until its tab is opened."
+  zh-TW: "SH 啟動更輕快、佔用更少記憶體；在開啟分頁前不會收到訊息 (Zalo)。"
+  zh-CN: "SH 启动更轻快、占用更少内存；在打开标签页前不会收到消息 (Zalo)。"
+  de: "SH startet leichter und braucht weniger Speicher; Nachrichten (Zalo) kommen erst an, wenn der Tab geöffnet ist."
+  es: "SH arranca más ligero y usa menos memoria; los mensajes (Zalo) no llegan hasta abrir su pestaña."
+  pt-BR: "O SH inicia mais leve e usa menos memória; as mensagens (Zalo) só chegam ao abrir a aba."
+  ja: "SH の起動が軽くなり、メモリも減ります。メッセージ (Zalo) はタブを開くまで届きません。"
+  vi: "SH khởi động nhẹ hơn và tốn ít RAM hơn; tin nhắn (Zalo) chỉ đến sau khi mở tab."
+sidebar.show_recent:
+  en: "Show “Recent”"
+  zh-TW: "顯示「最近」"
+  zh-CN: "显示“最近”"
+  de: "„Zuletzt verwendet“ einblenden"
+  es: "Mostrar «Recientes»"
+  pt-BR: "Mostrar “Recentes”"
+  ja: "「最近」を表示"
+  vi: "Hiện “Gần đây”"

@@ -44,3 +44,53 @@ jobs:
           name: SH_v${{ github.run_number }}
           path: SH_v${{ github.run_number }}.exe
           retention-days: 30
+
+  # The build on a real Windows desktop (Server 2022: Windows 10's taskbar and window manager), with
+  # programs docked in its tabs (`tools/sh-smoke.ps1`). Its log and screenshots: the `smoke` download.
+  smoke:
+    needs: build
+    runs-on: windows-2022
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: programs to dock
+        shell: powershell
+        run: choco install notepadplusplus brave -y --no-progress | Select-Object -Last 15
+      - name: get the build
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh run download "$GITHUB_RUN_ID" -R "$GITHUB_REPOSITORY" -D new
+          mkdir -p run && cp new/SH_v*/SH_v*.exe run/SH.exe
+      - name: try it
+        shell: powershell
+        env:
+          # Small copies of these screenshots in the log.
+          SH_SMOKE_INLINE: first-again,tab4
+        run: ./tools/sh-smoke.ps1 -Exe run\SH.exe -Out smoke
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: smoke
+          path: smoke
+          retention-days: 14
+
+  # What only runs on Windows of SH's own code.
+  tests:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: sh-tests
+      - run: cargo test --locked -p arke-core --lib sevenzip_cli
+      - run: cargo test --locked -p arke-formats models
+      - run: cargo test --locked -p arke-platform --lib brave_dock

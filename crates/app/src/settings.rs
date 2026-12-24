@@ -1109,6 +1109,8 @@ pub(crate) struct Settings {
     pub(crate) tasks_exe: Option<PathBuf>,
     /// SH: web links open in a Brave tab in SH (SH picked as the browser in Windows' settings).
     pub(crate) links_in_sh: bool,
+    /// SH: a restored tab's program starts when the tab is first opened, not with SH.
+    pub(crate) dock_when_opened: bool,
     /// Sidebar sections collapsed to their heading. Before 0.8 only This PC could collapse
     /// (`this_pc_collapsed`, see [`Settings::migrate_this_pc_collapsed`]).
     pub(crate) collapsed_sections: Vec<SidebarSection>,
@@ -1456,6 +1458,7 @@ impl Default for Settings {
             taskbar_autohide_before: false,
             tasks_exe: None,
             links_in_sh: false,
+            dock_when_opened: false,
             collapsed_sections: Vec::new(),
             hidden_sections: Vec::new(),
             hidden_places: Vec::new(),

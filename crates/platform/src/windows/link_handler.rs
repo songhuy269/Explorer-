@@ -6,6 +6,7 @@
 
 use std::path::Path;
 
+use arke_core::wide;
 use windows::Win32::System::Registry::{
     HKEY, HKEY_CURRENT_USER, KEY_WRITE, REG_OPTION_NON_VOLATILE, REG_SZ, RegCloseKey,
     RegCreateKeyExW, RegSetValueExW,
@@ -16,10 +17,6 @@ use windows::core::PCWSTR;
 pub const URL_ARG: &str = "--url";
 const PROG_ID: &str = "SH.URL";
 const CLIENT: &str = r"Software\Clients\StartMenuInternet\SH";
-
-fn wide(text: &str) -> Vec<u16> {
-    text.encode_utf16().chain(std::iter::once(0)).collect()
-}
 
 /// Sets one string value (`name` `None`: the key's default) under HKCU\`key`, making the key.
 fn set(key: &str, name: Option<&str>, value: &str) -> bool {

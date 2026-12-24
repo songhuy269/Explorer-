@@ -1,15 +1,21 @@
-//! Another program's window in an Arke tab: Brave (with the user's profile: Shields, bookmarks,
-//! extensions, passwords, accounts) or the Claude desktop app, made a child of Arke's window and
-//! kept over the tab's content area. Neither can be embedded as a component, so Arke takes their
-//! own window in (`SetParent`).
+//! Another program's window in an SH tab: Brave (with the user's profile: Shields, bookmarks,
+//! extensions, passwords, accounts), the Claude desktop app and the others of [`DockApp`], kept
+//! over the tab's content area. None can be embedded as a component, so SH takes their own window
+//! in.
 //!
-//! - Brave: a new window is opened for the tab, and closes with it.
-//! - Claude, ChatGPT, Zalo: the program's one main window is taken in (the program is opened
-//!   first if it isn't showing one, through its Start menu entry, so Microsoft Store copies open
-//!   too), and given back as a normal window when the tab closes; the program keeps running.
+//! - Brave, PowerShell, the second Claude account: a new window is opened for the tab, and closes
+//!   with it.
+//! - Claude, ChatGPT, Zalo, Notepad++, "Quản lý công việc": the program's one main window is taken
+//!   in (the program is opened first if it isn't showing one, through its Start menu entry if need
+//!   be, so Microsoft Store copies open too); closing the tab quits the program ([`quit`]).
 //!
-//! A new window is caught as Windows shows it (a WinEvent hook on the UI thread) and hidden at
-//! once, so it doesn't flash on the desktop before it moves into the tab.
+//! A new window is caught as Windows shows it (a WinEvent hook on the UI thread, [`watch`]) and
+//! hidden at once, so it doesn't flash on the desktop before it moves into the tab. Several tabs
+//! may wait for their programs at once, each with a watch of its own.
+//!
+//! What a docked program does with its window (shows, hides, moves it) is followed through hooks
+//! on that program's process only ([`guard`]): events of every other program, the mouse pointer's
+//! moves among them, never reach SH.
 //!
 //! The window stays a top-level window of its own, owned by Arke's (`GWLP_HWNDPARENT`), not a
 //! child: a child window is never the active one, and Chromium's address bar and its suggestions
@@ -32,12 +38,12 @@ use windows::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::{
     EVENT_OBJECT_HIDE, EVENT_OBJECT_SHOW, EnumWindows, GW_OWNER, GWL_EXSTYLE, GWL_STYLE,
     GetClassNameW, GetClientRect, GetWindow, GetWindowLongPtrW, GetWindowTextLengthW,
-    GetWindowThreadProcessId, HWND_TOP, IsIconic, IsWindow, IsWindowVisible, IsZoomed,
-    OBJID_WINDOW, PostMessageW, SW_HIDE, SW_RESTORE, SW_SHOWNA, SW_SHOWNOACTIVATE,
-    SWP_FRAMECHANGED, SWP_HIDEWINDOW, SWP_NOACTIVATE, SWP_SHOWWINDOW, SetWindowLongPtrW,
-    SetWindowPos, ShowWindow, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WM_CLOSE, WS_CAPTION,
-    WS_CHILD, WS_EX_APPWINDOW, WS_EX_TOOLWINDOW, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_POPUP,
-    WS_SYSMENU, WS_THICKFRAME,
+    GetWindowThreadProcessId, HWND_TOP, IsHungAppWindow, IsIconic, IsWindow, IsWindowVisible,
+    IsZoomed, OBJID_WINDOW, PostMessageW, SW_HIDE, SW_RESTORE, SW_SHOWNA, SW_SHOWNOACTIVATE,
+    SWP_ASYNCWINDOWPOS, SWP_FRAMECHANGED, SWP_HIDEWINDOW, SWP_NOACTIVATE, SetWindowLongPtrW,
+    SetWindowPos, ShowWindow, ShowWindowAsync, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS,
+    WM_CLOSE, WS_CAPTION, WS_CHILD, WS_EX_APPWINDOW, WS_EX_TOOLWINDOW, WS_MAXIMIZEBOX,
+    WS_MINIMIZEBOX, WS_POPUP, WS_SYSMENU, WS_THICKFRAME, WS_VISIBLE,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     EVENT_OBJECT_LOCATIONCHANGE, GWLP_HWNDPARENT, GetWindowRect, SWP_NOMOVE, SWP_NOSIZE,
@@ -96,6 +102,15 @@ pub fn open_url_in(child: isize, url: String) {
             std::thread::sleep(std::time::Duration::from_millis(150));
             let _ = std::process::Command::new(exe).arg(url).spawn();
         });
+}
+
+/// SH: the folder of the second Claude account's own Brave profile, below `%LOCALAPPDATA%\\SH`.
+/// Its name in a Brave process's command line tells that Brave from the user's.
+const CLAUDE2_PROFILE: &str = "ClaudeAccount2";
+
+/// Whether `pid` (a `brave.exe`) is the Brave of the second Claude account.
+fn is_claude2(pid: u32) -> bool {
+    super::takeover::command_line_of(pid).is_some_and(|line| line.contains(CLAUDE2_PROFILE))
 }
 
 /// SH: where "Quản lý công việc" is, as SH last saw or was told it.
@@ -177,7 +192,6 @@ fn walk_tasks(dir: &std::path::Path, depth: u32, budget: &mut u32) -> Option<Pat
 }
 
 impl DockApp {
-    /// The image name of its process, lowercase.
     /// The image names of the processes its windows belong to, lowercase. A console window is
     /// reported as its host's or its shell's, depending on the Windows version.
     const fn processes(self) -> &'static [&'static str] {
@@ -305,12 +319,9 @@ impl DockApp {
     }
 
     /// Starts it: Brave opens a new window; the others show their window (starting if they
-    /// aren't running), from their exe or else their Start menu entry. Blocking (the Start menu
-    /// is asked through PowerShell, about a second): call it off the UI thread.
+    /// aren't running), from their exe or else their Start menu entry. Blocking (looking through
+    /// the disk or the Start menu): call it off the UI thread.
     pub fn launch(self, dir: Option<&std::path::Path>) -> std::io::Result<()> {
-        use std::os::windows::process::CommandExt as _;
-        /// `CREATE_NO_WINDOW`: no console flashes for PowerShell.
-        const NO_WINDOW: u32 = 0x0800_0000;
         if self == Self::PowerShell {
             // Through conhost, so it gets a console window of its own (not a tab of Windows
             // Terminal, which keeps all its windows in one process).
@@ -347,7 +358,7 @@ impl DockApp {
                     .map(PathBuf::from)
                     .unwrap_or_default()
                     .join("SH")
-                    .join("ClaudeAccount2");
+                    .join(CLAUDE2_PROFILE);
                 let mut dir = std::ffi::OsString::from("--user-data-dir=");
                 dir.push(&profile);
                 command
@@ -363,22 +374,50 @@ impl DockApp {
         }
         // The app's ID in the Start menu (a Store app's AUMID, or a desktop app's own), opened
         // through the shell as the Start menu opens it.
-        let script = format!(
-            "(Get-StartApps | Where-Object {{ $_.Name -eq '{}' }} | Select-Object -First 1).AppID",
-            self.start_name()
-        );
-        let out = std::process::Command::new("powershell.exe")
-            .args(["-NoProfile", "-NonInteractive", "-Command", &script])
-            .creation_flags(NO_WINDOW)
-            .output()?;
-        let id = String::from_utf8_lossy(&out.stdout).trim().to_string();
-        if id.is_empty() {
-            return Err(std::io::ErrorKind::NotFound.into());
-        }
+        let id = start_menu_id(self.start_name()).ok_or(std::io::ErrorKind::NotFound)?;
         std::process::Command::new("explorer.exe")
             .arg(format!(r"shell:AppsFolder\{id}"))
             .spawn()
             .map(drop)
+    }
+}
+
+/// The ID of the Start menu's app called `name`, to open it by (`shell:AppsFolder\\<id>`). Blocking;
+/// starts COM on the calling thread.
+fn start_menu_id(name: &str) -> Option<String> {
+    use windows::Win32::System::Com::CoTaskMemFree;
+    use windows::Win32::UI::Shell::{
+        BHID_EnumItems, IEnumShellItems, IShellItem, SHCreateItemFromParsingName, SIGDN,
+        SIGDN_NORMALDISPLAY, SIGDN_PARENTRELATIVEPARSING,
+    };
+    use windows::core::w;
+    let text = |item: &IShellItem, form: SIGDN| {
+        // SAFETY: a shell call on an item; the string it gives is copied, then freed once.
+        unsafe {
+            let raw = item.GetDisplayName(form).ok()?;
+            let copy = raw.to_string().ok();
+            CoTaskMemFree(Some(raw.0 as *const _));
+            copy
+        }
+    };
+    let _com = super::fileops::Com::init().ok()?;
+    // SAFETY: COM is started on this thread; the name is a NUL-terminated literal.
+    let apps: IShellItem =
+        unsafe { SHCreateItemFromParsingName(w!("shell:AppsFolder"), None) }.ok()?;
+    // SAFETY: as above.
+    let items = unsafe { apps.BindToHandler::<_, IEnumShellItems>(None, &BHID_EnumItems) }.ok()?;
+    loop {
+        let mut slot = [None];
+        let mut fetched = 0u32;
+        // SAFETY: as above; slot has room for the one item asked for.
+        let next = unsafe { items.Next(&mut slot, Some(&raw mut fetched)) };
+        if next.is_err() || fetched == 0 {
+            return None;
+        }
+        let item = slot[0].take()?;
+        if text(&item, SIGDN_NORMALDISPLAY).is_some_and(|n| n.eq_ignore_ascii_case(name)) {
+            return text(&item, SIGDN_PARENTRELATIVEPARSING);
+        }
     }
 }
 
@@ -480,7 +519,15 @@ fn is_main_window(hwnd: HWND, app: DockApp) -> bool {
     };
     let child = style & WS_CHILD.0 as isize != 0;
     let tool = ex & WS_EX_TOOLWINDOW.0 as isize != 0;
-    !child && !tool && !owned && process_name(hwnd).is_some_and(|name| app.is_process(&name))
+    if child || tool || owned || !process_name(hwnd).is_some_and(|name| app.is_process(&name)) {
+        return false;
+    }
+    // Both are Brave: a tab waiting for one must not take the other's window.
+    match app {
+        DockApp::Brave => !is_claude2(pid_of(hwnd)),
+        DockApp::Claude2 => is_claude2(pid_of(hwnd)),
+        _ => true,
+    }
 }
 
 /// `app`'s main windows on show now (visible, with a title), as raw handles.
@@ -537,19 +584,26 @@ pub fn main_window(app: DockApp) -> Option<isize> {
         .map(|(_, w)| w)
 }
 
-/// What the WinEvent hook is waiting for: the program, the windows it shouldn't take, and the
-/// windows it caught (hidden as they showed).
+/// A tab waiting for its program's window: the program, the windows it shouldn't take, and the
+/// windows caught for it (hidden as they showed).
 struct Watch {
+    id: WatchId,
     app: DockApp,
     before: HashSet<isize>,
     caught: Vec<isize>,
-    hook: HWINEVENTHOOK,
 }
 
+/// Names one [`watch`].
+pub type WatchId = u64;
+
 thread_local! {
-    /// The hook's state. The hook is out of context: its calls come on the thread that set it,
-    /// Arke's UI thread, from its message loop.
-    static WATCH: RefCell<Option<Watch>> = const { RefCell::new(None) };
+    /// The watches running (UI thread). Several at once: a session with Brave, Claude and Zalo
+    /// opens them together, and each tab must get its own program's window. The hook is out of
+    /// context: its calls come on the thread that set it, from its message loop.
+    static WATCHES: RefCell<Vec<Watch>> = const { RefCell::new(Vec::new()) };
+    /// The hook behind them, there while any watch runs.
+    static WATCH_HOOK: std::cell::Cell<Option<HWINEVENTHOOK>> = const { std::cell::Cell::new(None) };
+    static NEXT_WATCH: std::cell::Cell<WatchId> = const { std::cell::Cell::new(1) };
 }
 
 unsafe extern "system" fn on_show(
@@ -564,67 +618,87 @@ unsafe extern "system" fn on_show(
     if object != OBJID_WINDOW.0 || hwnd.is_invalid() {
         return;
     }
-    WATCH.with_borrow_mut(|watch| {
-        let Some(watch) = watch else {
-            return;
-        };
-        let raw = hwnd.0 as isize;
-        if watch.before.contains(&raw)
-            || watch.caught.contains(&raw)
-            || !is_main_window(hwnd, watch.app)
-        {
-            return;
+    let raw = hwnd.0 as isize;
+    let taken = WATCHES.with_borrow_mut(|watches| {
+        if watches.iter().any(|w| w.caught.contains(&raw)) {
+            return false;
         }
+        let fits: Vec<usize> = watches
+            .iter()
+            .enumerate()
+            .filter(|(_, w)| !w.before.contains(&raw) && is_main_window(hwnd, w.app))
+            .map(|(ix, _)| ix)
+            .collect();
+        // The first tab still without a window; more of them than tabs go to the first.
+        let ix = fits
+            .iter()
+            .copied()
+            .find(|&ix| watches[ix].caught.is_empty())
+            .or_else(|| fits.first().copied());
+        ix.is_some_and(|ix| {
+            watches[ix].caught.push(raw);
+            true
+        })
+    });
+    if taken {
         // Hidden at once, before it is drawn on the desktop; docking shows it in the tab.
         // SAFETY: a window call on a handle the event named.
         let _ = unsafe { ShowWindow(hwnd, SW_HIDE) };
-        watch.caught.push(raw);
-    });
+    }
 }
 
 /// Starts watching for `app`'s next new window (any not in `before`), to catch and hide it as it
-/// shows. Replaces a watch already running. UI thread.
-pub fn watch(app: DockApp, before: HashSet<isize>) {
-    unwatch_except(None);
-    // SAFETY: an out-of-context hook with a callback that lives for the program; it is removed
-    // by `unwatch`.
-    let hook = unsafe {
-        SetWinEventHook(
-            EVENT_OBJECT_SHOW,
-            EVENT_OBJECT_SHOW,
-            None,
-            Some(on_show),
-            0,
-            0,
-            WINEVENT_OUTOFCONTEXT,
-        )
-    };
-    WATCH.with_borrow_mut(|watch| {
-        *watch = Some(Watch {
+/// shows. Ended by [`unwatch`]. UI thread.
+pub fn watch(app: DockApp, before: HashSet<isize>) -> WatchId {
+    if WATCH_HOOK.get().is_none() {
+        // SAFETY: an out-of-context hook with a callback that lives for the program; it is removed
+        // by `unwatch`.
+        let hook = unsafe {
+            SetWinEventHook(
+                EVENT_OBJECT_SHOW,
+                EVENT_OBJECT_SHOW,
+                None,
+                Some(on_show),
+                0,
+                0,
+                WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS,
+            )
+        };
+        if !hook.is_invalid() {
+            WATCH_HOOK.set(Some(hook));
+        }
+    }
+    let id = NEXT_WATCH.replace(NEXT_WATCH.get() + 1);
+    WATCHES.with_borrow_mut(|watches| {
+        watches.push(Watch {
+            id,
             app,
             before,
             caught: Vec::new(),
-            hook,
         });
     });
+    id
 }
 
-/// Stops the watch; the windows it caught and hid are let go ([`unwatch_except`]). UI thread.
-pub fn unwatch() {
-    unwatch_except(None);
-}
-
-/// SH: stops the watch, keeping `keep` (the window the tab takes) hidden for docking. Any other
+/// Ends the watch `id`, keeping `keep` (the window its tab takes) hidden for docking. Any other
 /// window it caught was hidden as it showed and would stay hidden for good, its tabs with it:
-/// a new Brave window made for the tab is closed, another program's is shown again.
-pub fn unwatch_except(keep: Option<isize>) {
-    let Some(watch) = WATCH.with_borrow_mut(Option::take) else {
-        return;
-    };
-    if !watch.hook.is_invalid() {
+/// a new Brave window made for the tab is closed, another program's is shown again. The other
+/// watches go on. UI thread.
+pub fn unwatch(id: WatchId, keep: Option<isize>) {
+    let (ended, last) = WATCHES.with_borrow_mut(|watches| {
+        let at = watches.iter().position(|w| w.id == id);
+        (at.map(|at| watches.remove(at)), watches.is_empty())
+    });
+    if last && let Some(hook) = WATCH_HOOK.take() {
         // SAFETY: the hook was set by `watch` and is removed once.
-        let _ = unsafe { UnhookWinEvent(watch.hook) };
+        let _ = unsafe { UnhookWinEvent(hook) };
     }
+    if let Some(watch) = ended {
+        let_go(&watch, keep);
+    }
+}
+
+fn let_go(watch: &Watch, keep: Option<isize>) {
     for &caught in &watch.caught {
         if Some(caught) == keep || DOCKED.with_borrow(|d| d.contains_key(&caught)) {
             continue;
@@ -641,11 +715,38 @@ pub fn unwatch_except(keep: Option<isize>) {
     }
 }
 
+/// The window the watch `id` caught, if any yet. Cheap: nothing is asked of Windows.
+pub fn caught(id: WatchId) -> Option<isize> {
+    WATCHES.with_borrow(|watches| {
+        watches
+            .iter()
+            .find(|w| w.id == id)
+            .and_then(|w| w.caught.first().copied())
+    })
+}
+
+/// The window for the watch `id`: the one it caught, or one of its program's found showing that
+/// wasn't there before.
+pub fn new_window(id: WatchId) -> Option<isize> {
+    if let Some(caught) = caught(id) {
+        return Some(caught);
+    }
+    let (app, before) = WATCHES.with_borrow(|watches| {
+        watches
+            .iter()
+            .find(|w| w.id == id)
+            .map(|w| (w.app, w.before.clone()))
+    })?;
+    app_windows(app).into_iter().find(|w| !before.contains(w))
+}
+
 /// SH: as SH quits, every docked window goes back to being a window of its own where it is
 /// (Brave's and PowerShell's then close, as their tab would have them): none is left hidden and
 /// owned by a window that is gone, with its tabs still open. UI thread.
 pub fn release_all() {
-    unwatch();
+    for id in WATCHES.with_borrow(|w| w.iter().map(|w| w.id).collect::<Vec<_>>()) {
+        unwatch(id, None);
+    }
     let all: Vec<(isize, Styles)> =
         DOCKED.with_borrow(|d| d.iter().map(|(&w, v)| (w, v.styles)).collect());
     for (raw, styles) in all {
@@ -676,17 +777,6 @@ pub fn release_all() {
 /// Where a window given back goes when its place isn't known.
 const GIVEN_BACK: (i32, i32, i32, i32) = (120, 120, 1280, 860);
 
-/// `app`'s new window (not in `before`): the one the watch caught, or one found showing.
-pub fn new_window(app: DockApp, before: &HashSet<isize>) -> Option<isize> {
-    let caught = WATCH.with_borrow(|watch| {
-        watch
-            .as_ref()
-            .filter(|w| w.app == app)
-            .and_then(|w| w.caught.first().copied())
-    });
-    caught.or_else(|| app_windows(app).into_iter().find(|w| !before.contains(w)))
-}
-
 /// A docked window: its owner (Arke's window) and where it goes in the owner's client area
 /// (physical pixels), while shown.
 #[derive(Clone, Copy)]
@@ -699,13 +789,58 @@ struct Docked {
     /// screens ([`park`]) instead of hidden. Hidden, their page stopped drawing and showed black
     /// for a while when the tab came back; moved back, it shows at once, as it was.
     park: bool,
+    /// The place it was last given and the one it took instead: a program with a least size of its
+    /// own (Zalo in a narrow pane) never gets there, and isn't moved again on every frame.
+    settled: Option<(RECT, RECT)>,
+    /// The place it is being moved to, how often within the last moment, and since when: a program
+    /// that moves its window back each time is let have its way ([`put`]).
+    tried: Option<(RECT, u32, std::time::Instant)>,
 }
+
+/// Moves to one place within a second before a program that undoes them is left alone.
+const MOST_TRIES: u32 = 12;
 
 thread_local! {
     /// The docked windows (UI thread).
     static DOCKED: RefCell<HashMap<isize, Docked>> = RefCell::new(HashMap::new());
-    /// The guard hook ([`on_guard`]), set with the first docked window.
-    static GUARD: std::cell::Cell<Option<HWINEVENTHOOK>> = const { std::cell::Cell::new(None) };
+    /// The guard hooks ([`on_guard`]) on each docked program's process, by its id.
+    static GUARDS: RefCell<HashMap<u32, [HWINEVENTHOOK; 2]>> = RefCell::new(HashMap::new());
+}
+
+/// The docked windows again, for [`rescue`], which may run on any thread.
+static RESCUE: std::sync::Mutex<Vec<(isize, Styles)>> = std::sync::Mutex::new(Vec::new());
+
+/// SH is crashing: its docked windows, hidden or off the screens, go back to the desktop as
+/// windows of their own, so nothing open in them is lost out of sight. Waits for no lock, and asks
+/// nothing of a program that hangs.
+pub fn rescue() {
+    let Ok(docked) = RESCUE.try_lock() else {
+        return;
+    };
+    for &(raw, styles) in docked.iter() {
+        let window = hwnd(raw);
+        let at = on_screen(window).unwrap_or(GIVEN_BACK);
+        // SAFETY: plain window calls on a handle; a window gone makes them fail, ignored. The last
+        // two are handed to the window's own thread.
+        unsafe {
+            if IsHungAppWindow(window).as_bool() {
+                continue;
+            }
+            let _ = SetWindowLongPtrW(window, GWLP_HWNDPARENT, 0);
+            let _ = SetWindowLongPtrW(window, GWL_STYLE, styles.style & !(WS_VISIBLE.0 as isize));
+            let _ = SetWindowLongPtrW(window, GWL_EXSTYLE, styles.ex);
+            let _ = SetWindowPos(
+                window,
+                None,
+                at.0,
+                at.1,
+                at.2.max(320),
+                at.3.max(240),
+                SWP_FRAMECHANGED | SWP_NOACTIVATE | SWP_NOZORDER | SWP_ASYNCWINDOWPOS,
+            );
+            let _ = ShowWindowAsync(window, SW_SHOWNA);
+        }
+    }
 }
 
 /// Keeps docked windows where SH puts them. Programs show and move their own windows (Zalo on a
@@ -730,18 +865,14 @@ unsafe extern "system" fn on_guard(
         }
         return;
     };
-    // SH: the program hid its own window while its tab shows (Claude's close button: it goes on
-    // in the notification area): it is given back, hidden, as its own window, and the tab says
-    // it was closed. Showing it again against the program's will left it stuck (#claude-x).
+    // The program hid its own window while its tab shows (Claude's close button: it goes on in the
+    // notification area): it is given back, hidden, as its own window, and the tab docks it again
+    // or says it was closed. Showing it against the program's will left it stuck.
     // A hide SH made comes with `at` cleared first; one already undone shows the window visible.
-    // SH: only those programs (their close button hides them in the notification area), and
-    // not when Windows hides it with SH's window (SH minimized, Show desktop): Brave's window
-    // was let go then, and later showed up on the desktop on its own, out of SH.
-    // SAFETY: plain queries on handles; a window gone answers false.
-    let owner_out = unsafe {
-        let owner = self::hwnd(docked.owner);
-        IsIconic(owner).as_bool() || !IsWindowVisible(owner).as_bool()
-    };
+    // Only for those programs (`park`), and not when Windows hides the window with SH's (SH
+    // minimized, Show desktop): Brave's was let go then, and later showed up on the desktop on its
+    // own, out of SH.
+    let owner_out = owner_out(docked.owner);
     if event == EVENT_OBJECT_HIDE
         && docked.park
         && !owner_out
@@ -794,42 +925,59 @@ unsafe extern "system" fn on_guard(
     }
 }
 
-/// Sets the guard hook once (UI thread): shows and moves of any window come to [`on_guard`],
-/// which looks only at docked ones.
-fn guard() {
-    if GUARD.get().is_some() {
+/// Whether SH's window `owner` is minimized or hidden: Windows then keeps the windows it owns out
+/// of sight itself, and shows them again with it.
+fn owner_out(owner: isize) -> bool {
+    let owner = hwnd(owner);
+    // SAFETY: plain queries on a handle; a window gone answers false.
+    unsafe { IsIconic(owner).as_bool() || !IsWindowVisible(owner).as_bool() }
+}
+
+/// Follows what the process `pid` does with its windows (UI thread): shows, hides and moves come to
+/// [`on_guard`]. Only that process's: a hook on every process brought each move of the mouse
+/// pointer and every list and dialog of every program through SH's UI thread, all day long.
+fn guard(pid: u32) {
+    if pid == 0 || GUARDS.with_borrow(|g| g.contains_key(&pid)) {
         return;
     }
-    // SH: shows and hides, and moves: not the events between them (focus, selection, state),
-    // which a file dialog or a list sends by the thousand and each came through SH's UI thread
-    // (a ChatGPT "Add files" dialog froze for long while docked). SH's own events are skipped.
-    let flags = WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS;
-    // SAFETY: out-of-context hooks with a callback that lives for the program.
-    let (shows, moves) = unsafe {
-        (
+    // Shows and hides, then moves: not the events between them (focus, selection, state), which a
+    // file dialog or a list sends by the thousand (a ChatGPT "Add files" dialog froze for long).
+    let hook = |event_from: u32, event_to: u32| {
+        // SAFETY: an out-of-context hook with a callback that lives for the program; removed by
+        // `drop_guards`, on this thread.
+        unsafe {
             SetWinEventHook(
-                EVENT_OBJECT_SHOW,
-                EVENT_OBJECT_HIDE,
+                event_from,
+                event_to,
                 None,
                 Some(on_guard),
+                pid,
                 0,
-                0,
-                flags,
-            ),
-            SetWinEventHook(
-                EVENT_OBJECT_LOCATIONCHANGE,
-                EVENT_OBJECT_LOCATIONCHANGE,
-                None,
-                Some(on_guard),
-                0,
-                0,
-                flags,
-            ),
-        )
+                WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS,
+            )
+        }
     };
-    let _ = moves;
-    if !shows.is_invalid() {
-        GUARD.set(Some(shows));
+    let hooks = [
+        hook(EVENT_OBJECT_SHOW, EVENT_OBJECT_HIDE),
+        hook(EVENT_OBJECT_LOCATIONCHANGE, EVENT_OBJECT_LOCATIONCHANGE),
+    ];
+    GUARDS.with_borrow_mut(|g| g.insert(pid, hooks));
+}
+
+/// Ends the hooks on processes with nothing docked any more, except those just asked to close: the
+/// question they may ask first still comes to the front ([`raise_if_from_docked`]).
+fn drop_guards() {
+    let docked: HashSet<u32> =
+        DOCKED.with_borrow(|d| d.keys().map(|&window| pid_of(hwnd(window))).collect());
+    let gone: Vec<[HWINEVENTHOOK; 2]> = GUARDS.with_borrow_mut(|guards| {
+        guards
+            .extract_if(|pid, _| !docked.contains(pid) && !is_closing(*pid))
+            .map(|(_, hooks)| hooks)
+            .collect()
+    });
+    for hook in gone.into_iter().flatten().filter(|h| !h.is_invalid()) {
+        // SAFETY: set by `guard` on this thread, removed once.
+        let _ = unsafe { UnhookWinEvent(hook) };
     }
 }
 
@@ -867,22 +1015,62 @@ unsafe extern "system" fn owner_proc(
 fn put(child: isize, owner: isize, at: (i32, i32, i32, i32)) {
     let mut origin = POINT { x: at.0, y: at.1 };
     let mut now = RECT::default();
+    // With SH minimized, its client area is far off the screens: the window was shown there and
+    // counted as open on its own, instead of coming back with SH's.
+    if owner_out(owner) {
+        return;
+    }
     // SAFETY: plain window calls with valid pointers; a window gone makes them fail, ignored.
     unsafe {
+        // A program that hangs would hang SH with it: every call below waits for it. The next
+        // frame, or its own first move, puts it in place.
+        if IsHungAppWindow(self::hwnd(child)).as_bool() {
+            return;
+        }
         if !ClientToScreen(self::hwnd(owner), &raw mut origin).as_bool() {
             return;
         }
         let (w, h) = (at.2.max(1), at.3.max(1));
+        let wanted = RECT {
+            left: origin.x,
+            top: origin.y,
+            right: origin.x + w,
+            bottom: origin.y + h,
+        };
+        let settled = DOCKED.with_borrow(|d| d.get(&child).and_then(|v| v.settled));
         let there = GetWindowRect(self::hwnd(child), &raw mut now).is_ok()
-            && now.left == origin.x
-            && now.top == origin.y
-            && now.right - now.left == w
-            && now.bottom - now.top == h;
+            && (now == wanted || settled == Some((wanted, now)));
         let window = self::hwnd(child);
         let visible = IsWindowVisible(window).as_bool();
         let iconic = IsIconic(window).as_bool();
         let zoomed = IsZoomed(window).as_bool();
         if there && visible && !iconic && !zoomed {
+            return;
+        }
+        // The same place again and again: the program moves itself back at every move, and the two
+        // would go on forever, each at full speed.
+        let fought = DOCKED.with_borrow_mut(|d| {
+            let Some(v) = d.get_mut(&child) else {
+                return false;
+            };
+            let same = |at: &RECT, since: &std::time::Instant| {
+                *at == wanted && since.elapsed() < std::time::Duration::from_secs(1)
+            };
+            match &mut v.tried {
+                Some((at, count, since)) if same(at, since) => {
+                    *count += 1;
+                    if *count > MOST_TRIES {
+                        v.settled = Some((wanted, now));
+                    }
+                    *count > MOST_TRIES
+                }
+                tried => {
+                    *tried = Some((wanted, 1, std::time::Instant::now()));
+                    false
+                }
+            }
+        });
+        if fought && visible {
             return;
         }
         // SH: maximized by itself (a double click on its own title bar): back to normal, or it
@@ -903,6 +1091,14 @@ fn put(child: isize, owner: isize, at: (i32, i32, i32, i32)) {
             h,
             SWP_NOACTIVATE | SWP_NOZORDER,
         );
+        let mut got = RECT::default();
+        if GetWindowRect(window, &raw mut got).is_ok() {
+            DOCKED.with_borrow_mut(|d| {
+                if let Some(v) = d.get_mut(&child) {
+                    v.settled = (got != wanted).then_some((wanted, got));
+                }
+            });
+        }
         // Shown with ShowWindow, not SetWindowPos: the program hears WM_SHOWWINDOW, which
         // Chromium and Electron wait for before they paint again (a window shown without it
         // stayed empty until the program showed it itself).
@@ -1022,11 +1218,39 @@ pub fn dock(child: isize, parent: isize) -> Option<Styles> {
                 at: None,
                 styles,
                 park: parked,
+                settled: None,
+                tried: None,
             },
         )
     });
-    guard();
+    if let Ok(mut rescue) = RESCUE.lock() {
+        rescue.retain(|(window, _)| *window != raw);
+        rescue.push((raw, styles));
+    }
+    guard(pid_of(child));
+    drop_guards();
     Some(styles)
+}
+
+/// SH: the docked window `child` goes to another of SH's windows, `parent` (its tab was dragged
+/// there), hidden until [`place`] shows it. `false` when it isn't docked any more.
+pub fn rehome(child: isize, parent: isize) -> bool {
+    let known = DOCKED.with_borrow_mut(|d| {
+        d.get_mut(&child).map(|v| {
+            v.owner = parent;
+            v.at = None;
+            v.settled = None;
+        })
+    });
+    if known.is_none() {
+        return false;
+    }
+    // SAFETY: plain window calls on handles; a window gone makes them fail, ignored.
+    unsafe {
+        let _ = SetWindowLongPtrW(hwnd(child), GWLP_HWNDPARENT, parent);
+        let _ = SetWindowSubclass(hwnd(parent), Some(owner_proc), SUBCLASS_ID, 0);
+    }
+    true
 }
 
 /// Gives a docked window back to the desktop as the normal window it was, at `x, y` (screen,
@@ -1079,7 +1303,10 @@ pub fn place(child: isize, x: i32, y: i32, width: i32, height: i32, shown: bool)
     } else {
         // SAFETY: plain window calls on a handle; a window gone makes them fail, ignored.
         unsafe {
-            if IsWindowVisible(hwnd(child)).as_bool() {
+            if IsHungAppWindow(hwnd(child)).as_bool() {
+                // It takes the message once it answers again; SH doesn't wait (see `put`).
+                let _ = ShowWindowAsync(hwnd(child), SW_HIDE);
+            } else if IsWindowVisible(hwnd(child)).as_bool() {
                 let _ = SetWindowPos(
                     hwnd(child),
                     None,
@@ -1094,6 +1321,19 @@ pub fn place(child: isize, x: i32, y: i32, width: i32, height: i32, shown: bool)
     }
 }
 
+/// Puts every docked window whose tab shows in its place, if it isn't there: one left alone while
+/// its program hung ([`put`]), or moved without SH hearing of it. Cheap when all are in place.
+pub fn settle() {
+    let shown: Vec<(isize, isize, (i32, i32, i32, i32))> = DOCKED.with_borrow(|d| {
+        d.iter()
+            .filter_map(|(&window, v)| v.at.map(|at| (window, v.owner, at)))
+            .collect()
+    });
+    for (window, owner, at) in shown {
+        put(window, owner, at);
+    }
+}
+
 /// SH: moves a shown docked window off every screen, to the right of them all, at the size it
 /// has: it stays shown, so its program goes on drawing, and comes back at once ([`put`]).
 /// A hidden one (still opening) is left hidden.
@@ -1105,7 +1345,10 @@ fn park(child: isize) {
     let mut now = RECT::default();
     // SAFETY: plain queries and a move on a handle; a window gone makes them fail, ignored.
     unsafe {
-        if !IsWindowVisible(window).as_bool() || GetWindowRect(window, &raw mut now).is_err() {
+        if !IsWindowVisible(window).as_bool()
+            || GetWindowRect(window, &raw mut now).is_err()
+            || IsHungAppWindow(window).as_bool()
+        {
             return;
         }
         let x = GetSystemMetrics(SM_XVIRTUALSCREEN) + GetSystemMetrics(SM_CXVIRTUALSCREEN) + 64;
@@ -1149,6 +1392,22 @@ fn on_screen(window: HWND) -> Option<(i32, i32, i32, i32)> {
     }
 }
 
+/// Whether the pointer is over a docked window (or a window in it).
+pub fn docked_at_cursor() -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GA_ROOT, GetAncestor, GetCursorPos, WindowFromPoint,
+    };
+    let mut at = POINT::default();
+    // SAFETY: plain queries with a valid out pointer.
+    let root = unsafe {
+        if GetCursorPos(&raw mut at).is_err() {
+            return false;
+        }
+        GetAncestor(WindowFromPoint(at), GA_ROOT)
+    };
+    DOCKED.with_borrow(|d| d.contains_key(&(root.0 as isize)))
+}
+
 /// Whether the docked window still exists (the user may have closed it from inside).
 pub fn alive(child: isize) -> bool {
     // SAFETY: IsWindow accepts any handle.
@@ -1166,12 +1425,24 @@ pub fn exists(child: isize) -> bool {
 /// The window is no longer docked here.
 fn forget(child: isize) {
     DOCKED.with_borrow_mut(|d| d.remove(&child));
+    if let Ok(mut rescue) = RESCUE.lock() {
+        rescue.retain(|(window, _)| *window != child);
+    }
+    drop_guards();
 }
 
 thread_local! {
     /// SH: programs whose docked window was just closed from SH, with when: a question they
     /// ask before closing ("Close all tabs?") comes to the front too (UI thread).
     static CLOSING: RefCell<Vec<(u32, std::time::Instant)>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Whether `pid` was asked to close within the last minute ([`CLOSING`]).
+fn is_closing(pid: u32) -> bool {
+    CLOSING.with_borrow_mut(|c| {
+        c.retain(|(_, at)| at.elapsed() < std::time::Duration::from_secs(60));
+        c.iter().any(|(p, _)| *p == pid)
+    })
 }
 
 fn pid_of(window: HWND) -> u32 {
@@ -1191,7 +1462,7 @@ fn raise_if_from_docked(window: HWND) {
     use windows::Win32::UI::WindowsAndMessaging::{
         HWND_NOTOPMOST, HWND_TOPMOST, SetForegroundWindow,
     };
-    if WATCH.with_borrow(Option::is_some) {
+    if WATCHES.with_borrow(|w| !w.is_empty()) {
         return;
     }
     // Not in the middle of a drag (a program's drag image, a window a drop opens): taking the
@@ -1205,11 +1476,7 @@ fn raise_if_from_docked(window: HWND) {
     }
     let pid = pid_of(window);
     let docked = DOCKED.with_borrow(|d| d.keys().any(|&k| pid_of(hwnd(k)) == pid));
-    let closing = CLOSING.with_borrow_mut(|c| {
-        c.retain(|(_, at)| at.elapsed() < std::time::Duration::from_secs(60));
-        c.iter().any(|(p, _)| *p == pid)
-    });
-    if pid == 0 || !(docked || closing) {
+    if pid == 0 || !(docked || is_closing(pid)) {
         return;
     }
     let mut rect = RECT::default();
@@ -1251,7 +1518,6 @@ pub fn close_to_desktop(child: isize, styles: Styles) {
     }
 }
 
-/// Asks the docked window to close, as its close button would.
 /// SH: asks the docked window to close and leaves it docked: a question it asks first
 /// ("Close all tabs?") shows over it, in the tab, and a "No" leaves everything as it was.
 pub fn ask_close(child: isize) {
@@ -1266,7 +1532,8 @@ pub fn ask_close(child: isize) {
 /// SH: a program tab closed: the program quits. Its window goes back to the desktop where it
 /// is and is asked to close, so a question it asks first ("Save changes?") shows in front; a
 /// program whose close button only hides it in the notification area (Claude, ChatGPT, Zalo)
-/// has its processes ended two seconds later, by a command that outlives SH (SH may be quitting).
+/// has its process ended shortly after ([`end_if_left`]), by SH started again for that alone when
+/// SH itself is quitting (`at_exit`).
 pub fn quit(child: isize, styles: Styles, app: DockApp, at_exit: bool) {
     let pid = pid_of(hwnd(child));
     close_to_desktop(child, styles);
@@ -1274,41 +1541,45 @@ pub fn quit(child: isize, styles: Styles, app: DockApp, at_exit: bool) {
         return;
     }
     if at_exit {
-        // SH is going: a command of its own ends that one process (and its children) later.
-        use std::os::windows::process::CommandExt as _;
-        const NO_WINDOW: u32 = 0x0800_0000;
-        let _ = std::process::Command::new(system32().join("cmd.exe"))
-            .arg("/c")
-            .arg(format!(
-                "ping -n 4 127.0.0.1 >nul & taskkill /F /T /PID {pid} >nul 2>&1"
-            ))
-            .creation_flags(NO_WINDOW)
-            .spawn();
+        // Not ended blindly later: SH started again right away (an update) docks the same window
+        // in its restored tab, and its program was then killed under it.
+        if let Ok(exe) = std::env::current_exe() {
+            let _ = std::process::Command::new(exe)
+                .args([END_ARG, &pid.to_string(), &child.to_string()])
+                .spawn();
+        }
         return;
     }
-    // Only that process, and only if its window is still hidden and nobody's (a tab opened
-    // again meanwhile docks the same window: it then stays). Ending every Claude process by
-    // name killed a Claude just docked again, and froze its tab.
     let _ = std::thread::Builder::new()
         .name("dock-quit".into())
-        .spawn(move || {
-            std::thread::sleep(std::time::Duration::from_secs(3));
-            let window = hwnd(child);
-            // SAFETY: plain queries on a handle; a window gone answers false.
-            let left = unsafe {
-                IsWindow(Some(window)).as_bool()
-                    && !IsWindowVisible(window).as_bool()
-                    && GetWindow(window, GW_OWNER).is_err()
-            };
-            if left && pid_of(window) == pid {
-                use std::os::windows::process::CommandExt as _;
-                const NO_WINDOW: u32 = 0x0800_0000;
-                let _ = std::process::Command::new(system32().join("taskkill.exe"))
-                    .args(["/F", "/T", "/PID", &pid.to_string()])
-                    .creation_flags(NO_WINDOW)
-                    .status();
-            }
-        });
+        .spawn(move || end_if_left(pid, child));
+}
+
+/// The command line flag of [`end_if_left`] in a process of its own: `SH.exe --dock-end <pid>
+/// <window>`.
+pub const END_ARG: &str = "--dock-end";
+
+/// Waits a moment, then ends process `pid` (and its children) if its window `child` is still
+/// hidden and nobody's: a tab opened again meanwhile docks the same window, which then stays.
+/// Only that process: ending every Claude by name killed one just docked again, and froze its tab.
+pub fn end_if_left(pid: u32, child: isize) {
+    use std::os::windows::process::CommandExt as _;
+    /// `CREATE_NO_WINDOW`
+    const NO_WINDOW: u32 = 0x0800_0000;
+    std::thread::sleep(std::time::Duration::from_millis(2500));
+    let window = hwnd(child);
+    // SAFETY: plain queries on a handle; a window gone answers false.
+    let left = unsafe {
+        IsWindow(Some(window)).as_bool()
+            && !IsWindowVisible(window).as_bool()
+            && GetWindow(window, GW_OWNER).is_err()
+    };
+    if left && pid_of(window) == pid {
+        let _ = std::process::Command::new(system32().join("taskkill.exe"))
+            .args(["/F", "/T", "/PID", &pid.to_string()])
+            .creation_flags(NO_WINDOW)
+            .status();
+    }
 }
 
 /// Asks the docked window to close, as its close button would.
@@ -1316,4 +1587,36 @@ pub fn close(child: isize) {
     forget(child);
     // SAFETY: posting a message to a window handle; a window gone makes it fail, ignored.
     let _ = unsafe { PostMessageW(Some(hwnd(child)), WM_CLOSE, WPARAM(0), LPARAM(0)) };
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn finds_an_app_of_the_start_menu() {
+        // On every Windows with a desktop (Server 2025 has no "Windows PowerShell" there).
+        let id = start_menu_id("file explorer").expect("in the Start menu");
+        assert_eq!(id, "Microsoft.Windows.Explorer");
+        assert_eq!(start_menu_id("no such program at all"), None);
+    }
+
+    #[test]
+    fn tells_the_tasks_program_by_its_name() {
+        assert!(is_tasks_name("quanlycongviec_app_v7.exe"));
+        assert!(!is_tasks_name("quanlycongviec.zip"));
+    }
+
+    /// Several tabs waiting at once each keep a watch of their own.
+    #[test]
+    fn watches_end_one_at_a_time() {
+        let first = watch(DockApp::NotepadPp, HashSet::new());
+        let second = watch(DockApp::Zalo, HashSet::new());
+        assert!(WATCH_HOOK.get().is_some());
+        unwatch(first, None);
+        assert!(WATCHES.with_borrow(|w| w.iter().any(|w| w.id == second)));
+        assert!(WATCH_HOOK.get().is_some(), "the other still waits");
+        unwatch(second, None);
+        assert!(WATCH_HOOK.get().is_none());
+    }
 }

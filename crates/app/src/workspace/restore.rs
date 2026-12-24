@@ -168,15 +168,10 @@ impl Workspace {
                         self.note_navigation(view.entity_id(), cx);
                     }
                 }
-                // SH: a program's tab opens the program again in it.
-                Some(page) => {
-                    if let Some(app) = super::browser_page::app_of_page(page) {
-                        self.active = tab_ix;
-                        self.show_dock_here(app, window, cx);
-                    }
-                }
-                None => {}
+                // SH: a program's page: below, with the programs of a split tab's panes.
+                Some(_) | None => {}
             }
+            self.restore_docks(tab_ix, saved, window, cx);
         }
         ids
     }

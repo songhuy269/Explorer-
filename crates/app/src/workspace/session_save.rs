@@ -101,7 +101,8 @@ impl Workspace {
                 home: self.tab_has_home(ix),
                 page: self.tab_page(ix),
                 panes,
-                other: serde_json::Map::new(),
+                // SH: the programs in a split tab's panes.
+                other: self.keep_docks(ix),
             });
         }
         let workspace =

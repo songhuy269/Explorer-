@@ -2991,6 +2991,18 @@ impl Window {
         cx.defer(move |cx| {
             window
                 .update(cx, |_, window, cx| {
+                    // SH: the focus went to something not drawn yet (a tab just switched to):
+                    // the action went to the window's root then and was lost. Drawn first, as
+                    // for a key.
+                    let drawn = |window: &Window| {
+                        focus_id.is_none_or(|id| {
+                            let tree = &window.rendered_frame.dispatch_tree;
+                            tree.focusable_node_id(id).is_some()
+                        })
+                    };
+                    if !drawn(window) && window.invalidator.is_dirty() {
+                        window.draw(cx).clear(cx);
+                    }
                     let node_id = window.focus_node_id_in_rendered_frame(focus_id);
                     window.dispatch_action_on_node(node_id, action.as_ref(), cx);
                 })
@@ -5973,6 +5985,29 @@ impl Window {
         };
         self.next_frame.hitboxes.push(hitbox.clone());
         hitbox
+    }
+
+    /// SH: whether something that takes the mouse (a menu, a dialog, a panel over the content) is
+    /// drawn over a part of `hitbox`, one of the frame being drawn: another program's window, which
+    /// Windows puts above this one's, would hide it. To be asked while painting, when every hitbox
+    /// of the frame is known.
+    pub fn is_covered(&self, hitbox: &Hitbox) -> bool {
+        /// An edge that only just reaches in (a divider's grab area) covers nothing.
+        const LEAST: Pixels = px(8.);
+        let own = hitbox.bounds.intersect(&hitbox.content_mask.bounds);
+        self.next_frame
+            .hitboxes
+            .iter()
+            .rev()
+            .take_while(|other| other.id != hitbox.id)
+            .filter(|other| other.behavior != HitboxBehavior::Normal)
+            .any(|other| {
+                let over = other
+                    .bounds
+                    .intersect(&other.content_mask.bounds)
+                    .intersect(&own);
+                over.size.width > LEAST && over.size.height > LEAST
+            })
     }
 
     /// Set a hitbox which will act as a control area of the platform window.

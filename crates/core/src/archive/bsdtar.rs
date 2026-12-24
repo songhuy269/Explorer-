@@ -487,12 +487,12 @@ fn extract_command(tar: &Path, archive: File, dir: &Path) -> Command {
 }
 
 /// A folder where tar.exe extracts; deleted when dropped.
-struct Staging(PathBuf);
+pub(super) struct Staging(pub(super) PathBuf);
 
 impl Staging {
     /// Inside the destination, so that the result only has to be moved. A file that is only read
     /// into memory has none, and goes through the system's folder for temporary files.
-    fn for_dest(dest: Dest<'_>) -> Self {
+    pub(super) fn for_dest(dest: Dest<'_>) -> Self {
         // Several may be taken out at a time, each through a place of its own.
         static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -512,7 +512,7 @@ impl Drop for Staging {
 }
 
 /// One file or folder tar.exe wrote into the staging folder.
-struct Staged {
+pub(super) struct Staged {
     /// Path below the staging folder.
     rel: PathBuf,
     size: u64,
@@ -522,7 +522,7 @@ struct Staged {
 }
 
 /// What is in the staging folder, and how many links were left out (never followed or moved).
-fn staged_items(root: &Path) -> io::Result<(Vec<Staged>, u64)> {
+pub(super) fn staged_items(root: &Path) -> io::Result<(Vec<Staged>, u64)> {
     let mut found = Vec::new();
     let mut skipped = 0;
     let mut pending = vec![root.to_path_buf()];
@@ -836,7 +836,7 @@ fn staged_try(
 }
 
 /// Moves what tar.exe left in `staging` to its place.
-fn place_staged(
+pub(super) fn place_staged(
     staging: &Path,
     staged: &[Staged],
     sums: Option<&Sums>,
