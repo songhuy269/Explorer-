@@ -25,6 +25,21 @@ public static class T {
   public static void Go(int x, int y) { for (int i = 6; i >= 0; i--) { SetCursorPos(x - i, y); System.Threading.Thread.Sleep(25); } }
   public static void Press(bool right, bool down) { mouse_event(right ? (down ? 8u : 16u) : (down ? 2u : 4u), 0, 0, 0, UIntPtr.Zero); }
   public static void Click(bool right) { Press(right, true); System.Threading.Thread.Sleep(60); Press(right, false); System.Threading.Thread.Sleep(60); }
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr FindWindowEx(IntPtr p, IntPtr a, string c, string t);
+  [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int c);
+  [DllImport("user32.dll")] static extern bool PostMessage(IntPtr h, uint m, IntPtr w, IntPtr l);
+  [DllImport("user32.dll")] static extern void keybd_event(byte k, byte s, uint f, UIntPtr e);
+  [DllImport("dwmapi.dll")] static extern int DwmGetWindowAttribute(IntPtr h, int a, out int v, int n);
+  [StructLayout(LayoutKind.Sequential)] public struct Abd { public int cb; public IntPtr h; public uint m, e; public int l, t, r, b; public IntPtr p; }
+  [DllImport("shell32.dll")] static extern IntPtr SHAppBarMessage(uint m, ref Abd d);
+  [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr h, out RECT r);
+  [StructLayout(LayoutKind.Sequential)] public struct RECT { public int l, t, r, b; }
+  public static string Rect(IntPtr h) { RECT r; GetWindowRect(h, out r); return r.l + "," + r.t + "-" + r.r + "," + r.b; }
+  public static IntPtr Bar { get { return FindWindow("Shell_TrayWnd", null); } }
+  public static void AutoHide(bool on) { var d = new Abd(); d.cb = Marshal.SizeOf(d); d.h = Bar; d.p = (IntPtr)(on ? 1 : 2); SHAppBarMessage(10, ref d); }
+  public static string Core() { var l = new List<string>(); var h = IntPtr.Zero; while ((h = FindWindowEx(IntPtr.Zero, h, "Windows.UI.Core.CoreWindow", null)) != IntPtr.Zero) { int c = 0; DwmGetWindowAttribute(h, 14, out c, 4); if (IsWindowVisible(h) && c == 0) l.Add(Name(h)); } return string.Join(" | ", l); }
+  public static void Clock() { var c = FindWindowEx(FindWindowEx(Bar, IntPtr.Zero, "TrayNotifyWnd", null), IntPtr.Zero, "TrayClockWClass", null); PostMessage(c, 0x201, (IntPtr)1, (IntPtr)((8 << 16) | 8)); PostMessage(c, 0x202, IntPtr.Zero, (IntPtr)((8 << 16) | 8)); }
+  public static void Keys(params byte[] k) { foreach (var x in k) keybd_event(x, 0, 0, UIntPtr.Zero); System.Threading.Thread.Sleep(50); for (int i = k.Length - 1; i >= 0; i--) keybd_event(k[i], 0, 2, UIntPtr.Zero); }
   public static Bitmap Shot() { var b = new Bitmap(1024, 768); using (var g = Graphics.FromImage(b)) g.CopyFromScreen(0, 0, 0, 0, b.Size); return b; }
   static int D(Color a, Color b) { return Math.Abs(a.R - b.R) + Math.Abs(a.G - b.G) + Math.Abs(a.B - b.B); }
   // The strip's separator: a one pixel wide line, 16 high, nothing beside it.
@@ -53,6 +68,7 @@ function Shot($name, $x, $y, $w, $h, $q = 70) {
   $m = New-Object IO.MemoryStream; $c.Save($m, $jpeg, $p); $t = [Convert]::ToBase64String($m.ToArray())
   for ($i = 0; $i -lt $t.Length; $i += 4000) { "shot:$Name-${name}:$($t.Substring($i, [Math]::Min(4000, $t.Length - $i)))" }
 }
+
 $h = "$env:LOCALAPPDATA\Programs\SH\SH.exe"
 Get-Process SH*, mspaint, SystemSettings -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue; Start-Sleep 2
 Remove-Item $h -Force -ErrorAction SilentlyContinue
@@ -106,16 +122,20 @@ Shot 'store' 460 26 540 50 90
 Get-Process SystemSettings -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
 # A narrow window.
 [T]::MoveWindow($sh, 40, 30, 560, 340, $true) | Out-Null; Start-Sleep 3
-Shot 'narrow' 30 20 590 90 85
+Shot 'narrow' 0 0 1024 120 85; "narrow: $([T]::Rect($sh))"
 [T]::MoveWindow($sh, 40, 30, 940, 340, $true) | Out-Null; Start-Sleep 3
 # The calendar, with the taskbar showing and hidden.
 $R = 988
-function Calendar { @([T]::Visible() | Where-Object { $_ -match 'Date and Time|ClockFlyout|CoreWindow' }) -join ' | ' }
-[T]::Go($R - 152, $y); [T]::Click($false); Start-Sleep 3; "calendar, taskbar showing: $(Calendar)"; Shot 'cal1' 0 0 1024 768 40
+[T]::Go($R - 152, $y); [T]::Click($false); Start-Sleep 3; Check ([T]::Core() -match 'Date and Time') "the clock opens the calendar ($([T]::Core()))"
 [T]::Go(500, 300); [T]::Click($false); Start-Sleep 2
 [T]::Go($R - 217, $y); [T]::Click($false); Start-Sleep 4
 $bar = [T]::FindWindow('Shell_TrayWnd', $null); Check (-not [T]::IsWindowVisible($bar)) 'the taskbar button hides the taskbar'
-[T]::Go($R - 152, $y); [T]::Click($false); Start-Sleep 3; "calendar, taskbar hidden: $(Calendar)"; Shot 'cal2' 0 0 1024 768 40
+[T]::Go($R - 152, $y); [T]::Click($false); Start-Sleep 3; Check ([T]::Core() -match 'Date and Time') "and with the taskbar hidden ($([T]::Core()))"; Shot 'cal2' 0 0 1024 768 40
+[T]::Go(500, 300); [T]::Click($false); Start-Sleep 2
+[T]::Go($R - 152, $y); [T]::Click($true); Start-Sleep 3; Check ([T]::Core() -match 'Action center') "a right click opens the notifications ($([T]::Core()))"
+[T]::Go(500, 300); [T]::Click($false); Start-Sleep 2
+$at = [T]::Magenta(30, 72); [T]::Go($at.X, $at.Y); $one = Heard { [T]::Click($false) }; Check ($one -eq 'down Left, up Left') "taskbar hidden, a notification icon hears its click ($one)"
+[T]::Go($at.X + 27, $y); [T]::Click($false); Start-Sleep 3; Check ([T]::Core() -match 'Network') "taskbar hidden, the network icon opens its panel ($([T]::Core()))"; Shot 'net' 0 0 1024 768 40
 [T]::Go(500, 300); [T]::Click($false); Start-Sleep 2
 [T]::Go($R - 217, $y); [T]::Click($false); Start-Sleep 4
 Check ([T]::IsWindowVisible($bar)) 'and shows it again'
