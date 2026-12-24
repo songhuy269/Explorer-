@@ -650,3 +650,12 @@ sidebar.show_recent:
   pt-BR: "Mostrar “Recentes”"
   ja: "「最近」を表示"
   vi: "Hiện “Gần đây”"
+start.not_replaced:
+  en: "The SH that is running didn't quit, so %{build} couldn't take its place. Right-click SH's icon beside the clock, choose “%{quit}”, then open this file again."
+  zh-TW: "執行中的 SH 沒有結束，因此 %{build} 無法取代它。請在時鐘旁的 SH 圖示上按右鍵，選擇「%{quit}」，然後再次開啟此檔案。"
+  zh-CN: "正在运行的 SH 没有退出，因此 %{build} 无法替换它。请右键单击时钟旁的 SH 图标，选择“%{quit}”，然后再次打开此文件。"
+  de: "Das laufende SH wurde nicht beendet, daher konnte %{build} es nicht ersetzen. Klicken Sie mit der rechten Maustaste auf das SH-Symbol neben der Uhr, wählen Sie „%{quit}“ und öffnen Sie diese Datei erneut."
+  es: "El SH en ejecución no se cerró, así que %{build} no pudo reemplazarlo. Haz clic derecho en el icono de SH junto al reloj, elige «%{quit}» y vuelve a abrir este archivo."
+  pt-BR: "O SH em execução não foi encerrado, por isso %{build} não pôde substituí-lo. Clique com o botão direito no ícone do SH ao lado do relógio, escolha “%{quit}” e abra este arquivo de novo."
+  ja: "実行中の SH が終了しなかったため、%{build} に置き換えられませんでした。時計の横の SH アイコンを右クリックして「%{quit}」を選び、このファイルをもう一度開いてください。"
+  vi: "SH đang chạy chưa tắt được nên %{build} chưa thay vào. Bấm chuột phải vào biểu tượng SH cạnh đồng hồ, chọn “%{quit}”, rồi mở lại file này."

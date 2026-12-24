@@ -570,7 +570,7 @@ fn quit_at(name: &[u16], exe: &Path, timeout: Duration) -> Quit {
 /// SH: a new build started while an older one (another exe file) is resident: asks that copy to
 /// quit, as `--quit` would, and waits up to `timeout` for it to be gone, so the new build takes
 /// over. Returns whether another copy was asked to quit. The same exe started again hands over to
-/// the resident copy as before.
+/// the resident copy as before, and so does an older build (a pin or shortcut of an old exe).
 pub(crate) fn replace_other_copy(exe: &Path, timeout: Duration) -> bool {
     let name = pipe_name();
     if !pipe_exists(&name) {
@@ -585,22 +585,16 @@ pub(crate) fn replace_other_copy(exe: &Path, timeout: Duration) -> bool {
                 let _ = tx.send(false);
                 return;
             };
-            // Only an older build is replaced: a pin or shortcut of an old exe started while a
-            // newer one runs hands over to it as usual.
-            let modified = |p: &Path| std::fs::metadata(p).and_then(|m| m.modified()).ok();
             let other = server_pid(&pipe)
                 .and_then(process_exe)
                 .filter(|server| !same_file(server, &exe))
-                .is_some_and(|server| match (modified(&exe), modified(&server)) {
-                    (Some(mine), Some(theirs)) => mine >= theirs,
-                    // The resident exe is gone (deleted after an update): this one replaces it.
-                    (Some(_), None) => true,
-                    _ => false,
-                });
+                .is_some_and(|server| crate::settle::compare(&exe, &server).is_ge());
+            // Said before it is asked: with programs docked it may take longer to answer than
+            // `CLIENT_TIMEOUT`, and was then taken for one that stays.
+            let _ = tx.send(other);
             if other {
                 let _ = talk(&pipe, &encode(&Request::Quit));
             }
-            let _ = tx.send(other);
         });
     if spawned.is_err() || !rx.recv_timeout(CLIENT_TIMEOUT).unwrap_or(false) {
         return false;

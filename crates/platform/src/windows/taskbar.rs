@@ -25,8 +25,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
     EnumWindows, FindWindowExW, FindWindowW, GW_OWNER, GWL_EXSTYLE, GetClassNameW,
     GetForegroundWindow, GetWindow, GetWindowLongPtrW, GetWindowTextLengthW, GetWindowTextW,
     GetWindowThreadProcessId, IsIconic, IsWindowVisible, SW_HIDE, SW_MINIMIZE, SW_RESTORE,
-    SW_SHOWNA, SW_SHOWNORMAL, SetForegroundWindow, ShowWindow, ShowWindowAsync, WS_EX_APPWINDOW,
-    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+    SW_SHOWNA, SW_SHOWNORMAL, SetForegroundWindow, ShowWindow, ShowWindowAsync, SwitchToThisWindow,
+    WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
 };
 use windows::core::{BOOL, PCWSTR, PWSTR, w};
 
@@ -107,7 +107,15 @@ pub fn running_windows(known: &[RunningWindow]) -> Vec<RunningWindow> {
             let exe = known
                 .iter()
                 .find(|w| w.hwnd == raw && w.pid == pid)
-                .map_or_else(|| process_exe(pid), |w| w.exe.clone());
+                .and_then(|w| w.exe.clone())
+                .filter(|exe| !is_frame_host(exe))
+                .or_else(|| {
+                    let exe = process_exe(pid)?;
+                    if is_frame_host(&exe) {
+                        return store_app(raw).or(Some(exe));
+                    }
+                    Some(exe)
+                });
             Some(RunningWindow {
                 hwnd: raw,
                 pid,
@@ -116,6 +124,28 @@ pub fn running_windows(known: &[RunningWindow]) -> Vec<RunningWindow> {
             })
         })
         .collect()
+}
+
+/// Windows' own program that holds the windows of all Store apps (Settings, Calculator).
+fn is_frame_host(exe: &std::path::Path) -> bool {
+    exe.file_name()
+        .is_some_and(|name| name.eq_ignore_ascii_case("ApplicationFrameHost.exe"))
+}
+
+/// The Store app whose window `raw` is, by its name in the shell's folder of apps, where its icon
+/// is: by the program that holds the window, they would all have the same one.
+fn store_app(raw: isize) -> Option<PathBuf> {
+    use windows::Win32::Storage::EnhancedStorage::PKEY_AppUserModel_ID;
+    use windows::Win32::UI::Shell::PropertiesSystem::{
+        IPropertyStore, SHGetPropertyStoreForWindow,
+    };
+    let _com = super::fileops::Com::init().ok()?;
+    // SAFETY: COM is started on this thread; a window gone makes the call fail.
+    let store: IPropertyStore = unsafe { SHGetPropertyStoreForWindow(hwnd(raw)) }.ok()?;
+    // SAFETY: a COM call on the store above.
+    let id = unsafe { store.GetValue(&PKEY_AppUserModel_ID) }.ok()?;
+    let id = id.to_string();
+    (!id.is_empty()).then(|| PathBuf::from(format!(r"shell:AppsFolder\{id}")))
 }
 
 fn hwnd(raw: isize) -> HWND {
@@ -191,17 +221,27 @@ pub(crate) fn process_exe(pid: u32) -> Option<PathBuf> {
     })
 }
 
+/// The window in front, whoever's it is.
+pub fn front_window() -> isize {
+    // SAFETY: a plain query.
+    unsafe { GetForegroundWindow() }.0 as isize
+}
+
 /// A taskbar button's click: the window comes to the front (restored if minimized), or, when it
-/// is the front window already, minimizes.
-pub fn activate(raw: isize) {
+/// `was_front`, minimizes. The click itself brought SH to the front, so the caller has to tell.
+pub fn activate(raw: isize, was_front: bool) {
     let hwnd = hwnd(raw);
     allow_front();
-    // SAFETY: plain window calls on a handle; a window gone makes them fail, ignored.
+    // SAFETY: plain window calls on a handle, handed over without waiting for a program that
+    // hangs; a window gone makes them fail, ignored.
     unsafe {
         if IsIconic(hwnd).as_bool() {
-            let _ = ShowWindow(hwnd, SW_RESTORE);
-        } else if GetForegroundWindow() == hwnd {
-            let _ = ShowWindow(hwnd, SW_MINIMIZE);
+            // A program running as administrator takes no such call from SH; Windows switches.
+            if !ShowWindowAsync(hwnd, SW_RESTORE).as_bool() {
+                SwitchToThisWindow(hwnd, true);
+            }
+        } else if was_front {
+            let _ = ShowWindowAsync(hwnd, SW_MINIMIZE);
             return;
         }
         let _ = SetForegroundWindow(hwnd);
@@ -294,12 +334,18 @@ fn appbar_data(taskbar: Option<HWND>) -> APPBARDATA {
     }
 }
 
-/// Whether the taskbar is set to hide itself.
-pub fn autohide() -> bool {
-    let mut data = appbar_data(taskbars().first().copied());
+/// Whether the taskbar is set to hide itself; `None` when Explorer doesn't answer (the question
+/// itself would wait for it without end).
+pub fn autohide() -> Option<bool> {
+    const WM_NULL: u32 = 0;
+    let main = taskbars().first().copied();
+    if let Some(main) = main {
+        send(main, WM_NULL, 0, 0)?;
+    }
+    let mut data = appbar_data(main);
     // SAFETY: data is a valid APPBARDATA for the call.
     let state = unsafe { SHAppBarMessage(ABM_GETSTATE, &raw mut data) };
-    state & ABS_AUTOHIDE as usize != 0
+    Some(state & ABS_AUTOHIDE as usize != 0)
 }
 
 fn set_autohide(on: bool) {
@@ -371,8 +417,9 @@ const TEXT_AT: usize = 512;
 /// An icon of the notification area, as Windows 10's taskbar shows it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TrayIcon {
-    /// The toolbar it is a button of, and its command there (for clicks).
+    /// The toolbar it is a button of.
     pub toolbar: isize,
+    /// Its command there (for clicks).
     pub command: i32,
     /// The icon handle (shared between processes); a new one when the program changes it.
     pub icon: isize,
@@ -385,9 +432,12 @@ pub struct TrayIcon {
 /// How a notification area icon is clicked.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TrayClick {
+    /// The left button, pressed and let go.
     Left,
+    /// The right button, for the icon's menu.
     Right,
-    Double,
+    /// The second press of a double click; the first was sent as [`Self::Left`].
+    Second,
 }
 
 fn find_child(parent: Option<HWND>, after: Option<HWND>, class: PCWSTR) -> Option<HWND> {
@@ -530,20 +580,19 @@ fn i32_at(buf: &[u8], at: usize) -> i32 {
 }
 
 /// The notification area's icons (Windows 10), hidden ones first, Windows' own last; none on
-/// Windows 11.
-pub fn tray_icons() -> Vec<TrayIcon> {
+/// Windows 11. `None` when Explorer doesn't answer: asked for each icon, a hung one held the
+/// strip's clock up for half a minute, and its icons came and went.
+pub fn tray_icons() -> Option<Vec<TrayIcon>> {
     let mut icons = Vec::new();
     for (toolbar, system) in tray_toolbars() {
-        let Some(count) = send(toolbar, TB_BUTTONCOUNT, 0, 0) else {
-            continue;
-        };
+        let count = send(toolbar, TB_BUTTONCOUNT, 0, 0)?;
         let Some(remote) = Remote::of(toolbar) else {
             continue;
         };
         for index in 0..count.min(64) {
             // TBBUTTON (64-bit): iBitmap, idCommand, fsState, fsStyle, 6 reserved, dwData, iString.
             let mut button = [0u8; 32];
-            if send(toolbar, TB_GETBUTTON, index, remote.address(0)) != Some(1)
+            if send(toolbar, TB_GETBUTTON, index, remote.address(0))? != 1
                 || !remote.read(remote.address(0) as usize, &mut button)
             {
                 continue;
@@ -591,7 +640,7 @@ pub fn tray_icons() -> Vec<TrayIcon> {
             });
         }
     }
-    icons
+    Some(icons)
 }
 
 /// Clicks a notification area icon as the mouse would on the taskbar: the click goes to the
@@ -639,9 +688,7 @@ pub fn click_tray(toolbar: isize, command: i32, click: TrayClick) {
             post(WM_LBUTTONDOWN, MK_LBUTTON);
             post(WM_LBUTTONUP, 0);
         }
-        TrayClick::Double => {
-            post(WM_LBUTTONDOWN, MK_LBUTTON);
-            post(WM_LBUTTONUP, 0);
+        TrayClick::Second => {
             post(WM_LBUTTONDBLCLK, MK_LBUTTON);
             post(WM_LBUTTONUP, 0);
         }

@@ -38,7 +38,11 @@ jobs:
           fi
       - name: name the exe after its build
         shell: bash
-        run: cp target/release/arke.exe "SH_v${{ github.run_number }}.exe"
+        # The download's zip keeps the time in UTC without saying so, and Windows shows it as it
+        # stands: written seven hours on, it reads as the time in Vietnam (GMT+7).
+        run: |
+          cp target/release/arke.exe "SH_v${{ github.run_number }}.exe"
+          touch -d '+7 hours' "SH_v${{ github.run_number }}.exe"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: SH_v${{ github.run_number }}
@@ -93,4 +97,4 @@ jobs:
           shared-key: sh-tests
       - run: cargo test --locked -p arke-core --lib sevenzip_cli
       - run: cargo test --locked -p arke-formats models
-      - run: cargo test --locked -p arke-platform --lib brave_dock
+      - run: cargo test --locked -p arke-platform --lib -- brave_dock exe_build

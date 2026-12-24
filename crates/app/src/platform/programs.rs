@@ -3,7 +3,7 @@
 //! ([`desktop`]) and SH as the program web links open with ([`links`]). Only Windows has them;
 //! elsewhere the same names find nothing and do nothing.
 
-pub(crate) use imp::{desktop, dock, links};
+pub(crate) use imp::{desktop, dock, links, sh_build_of};
 
 /// SH is crashing: what it holds of the desktop goes back before it is gone, the programs docked in
 /// its tabs as windows of their own and the taskbar it hid.
@@ -14,6 +14,8 @@ pub(crate) fn rescue() {
 
 #[cfg(windows)]
 mod imp {
+    pub(crate) use arke_platform::windows::exe_build::of as sh_build_of;
+
     pub(crate) mod dock {
         pub(crate) use arke_platform::windows::brave_dock::{
             DockApp, END_ARG, Styles, alive, app_windows, ask_close, caught, close,
@@ -26,8 +28,8 @@ mod imp {
     pub(crate) mod desktop {
         pub(crate) use arke_platform::windows::taskbar::{
             RunningWindow, TrayClick, TrayIcon, activate, autohide, click_tray, clock_text,
-            hide_taskbar, in_sight, open_calendar, open_panel, rescue, running_windows,
-            show_taskbar, taskbar_hidden, tray_icons,
+            front_window, hide_taskbar, in_sight, open_calendar, open_panel, rescue,
+            running_windows, show_taskbar, taskbar_hidden, tray_icons,
         };
 
         /// The picture of a notification area icon.
@@ -53,6 +55,11 @@ mod imp {
 
 #[cfg(not(windows))]
 mod imp {
+    /// The build number an SH's exe carries.
+    pub(crate) const fn sh_build_of(_: &std::path::Path) -> Option<u32> {
+        None
+    }
+
     pub(crate) mod dock {
         use std::collections::HashSet;
         use std::path::{Path, PathBuf};
@@ -167,7 +174,7 @@ mod imp {
         pub(crate) enum TrayClick {
             Left,
             Right,
-            Double,
+            Second,
         }
 
         pub(crate) fn in_sight() -> bool {
@@ -176,10 +183,13 @@ mod imp {
         pub(crate) fn running_windows(_: &[RunningWindow]) -> Vec<RunningWindow> {
             Vec::new()
         }
-        pub(crate) fn tray_icons() -> Vec<TrayIcon> {
-            Vec::new()
+        pub(crate) fn tray_icons() -> Option<Vec<TrayIcon>> {
+            Some(Vec::new())
         }
-        pub(crate) fn activate(_: isize) {}
+        pub(crate) fn front_window() -> isize {
+            0
+        }
+        pub(crate) fn activate(_: isize, _: bool) {}
         pub(crate) fn click_tray(_: isize, _: i32, _: TrayClick) {}
         pub(crate) fn clock_text() -> (String, String) {
             (String::new(), String::new())
@@ -189,8 +199,8 @@ mod imp {
         pub(crate) fn taskbar_hidden() -> bool {
             false
         }
-        pub(crate) fn autohide() -> bool {
-            false
+        pub(crate) fn autohide() -> Option<bool> {
+            Some(false)
         }
         pub(crate) fn hide_taskbar() {}
         pub(crate) fn show_taskbar(_: bool) {}

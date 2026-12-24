@@ -341,7 +341,12 @@ fn main() {
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
         return;
     }
-    // File versions are four numbers only: 0.2.0-rc.1 -> 0,2,0,0
+    // File versions are four numbers only: 0.2.0-rc.1 -> 0,2,0,0. SH: the fourth is SH's build
+    // number (0 without one), which a newer build compares itself with (`settle.rs`).
+    let sh_build = std::env::var("SH_BUILD")
+        .ok()
+        .and_then(|b| b.parse::<u16>().ok())
+        .unwrap_or(0);
     let numbers: Vec<u32> = version
         .split(['-', '+'])
         .next()
@@ -349,7 +354,8 @@ fn main() {
         .split('.')
         .map(|n| n.parse().unwrap_or(0))
         .chain(std::iter::repeat(0))
-        .take(4)
+        .take(3)
+        .chain([u32::from(sh_build)])
         .collect();
     let file_version = numbers
         .iter()

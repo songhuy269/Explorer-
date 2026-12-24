@@ -36,8 +36,11 @@ const EVERY: Duration = Duration::from_secs(1);
 const EVERY_UNSEEN: Duration = Duration::from_secs(3);
 /// The notification area is read every so many looks: each icon takes a few questions to Explorer.
 const TRAY_EVERY: u32 = 2;
-/// The most program buttons drawn; the title bar keeps the rest of its room.
-const MAX_BUTTONS: usize = 10;
+/// How soon after a click on a notification icon the strip looks again: the click may change the
+/// icon (sound off and on).
+const AFTER_CLICK: Duration = Duration::from_millis(400);
+/// The most of a window's width the strip takes; the title bar keeps the rest of its room.
+const SHARE: f32 = 0.45;
 /// The program icons' size, in physical pixels.
 const ICON_PX: u32 = 32;
 
@@ -72,6 +75,9 @@ pub(crate) struct SysStrip {
     tray_icons: HashMap<isize, Option<TrayPicture>>,
     /// A change of the taskbar was handed to a thread and isn't seen yet.
     taskbar_busy: bool,
+    /// The window in front as the pointer last moved over a program's button: a click on it
+    /// brings SH to the front first, and which one it was can't be asked any more.
+    front: isize,
 }
 
 impl Snapshot {
@@ -81,7 +87,6 @@ impl Snapshot {
         let windows = |s: &Self| {
             s.windows
                 .iter()
-                .take(MAX_BUTTONS)
                 .map(|w| (w.hwnd, w.exe.clone()))
                 .collect::<Vec<_>>()
         };
@@ -225,6 +230,7 @@ pub(crate) fn strip(cx: &mut App) -> Option<Entity<SysStrip>> {
             icons: HashMap::new(),
             tray_icons: HashMap::new(),
             taskbar_busy: false,
+            front: 0,
         }
     });
     cx.set_global(StripGlobal(entity.clone()));
@@ -249,18 +255,38 @@ pub(crate) fn give_back_taskbar(cx: &App) {
     }
 }
 
+/// How many of the strip's icons fit in `room`: the programs' buttons and the programs'
+/// notification icons, each `button` and `icon` wide. The notification icons go first (Windows'
+/// own stay), the ones from behind the taskbar's arrow before the others, then the buttons.
+fn fitting(room: f32, buttons: (usize, f32), icons: (usize, f32)) -> (usize, usize) {
+    let whole = |room: f32, each: f32| {
+        let mut n = 0u16;
+        while f32::from(n + 1) * each <= room {
+            n += 1;
+        }
+        usize::from(n)
+    };
+    let shown = buttons.0.min(whole(room, buttons.1));
+    let used = f32::from(u16::try_from(shown).unwrap_or(u16::MAX)) * buttons.1;
+    (shown, icons.0.min(whole(room - used, icons.1)))
+}
+
 /// A look at the desktop. `before` is the last one, kept where it isn't looked at again: all but
-/// the taskbar while the strip isn't `seen`, the notification area unless it is its turn (`tray`).
+/// the taskbar while the strip isn't `seen`, the notification area unless it is its turn (`tray`)
+/// and Explorer answers.
 fn look(before: Snapshot, seen: bool, tray: bool) -> Snapshot {
     let taskbar_hidden = sys::taskbar_hidden();
-    let autohide = sys::autohide();
     if !seen {
         return Snapshot {
             taskbar_hidden,
-            autohide,
             ..before
         };
     }
+    // Asked of Explorer, so not every time; hidden, it is as SH set it.
+    let autohide = (tray && !taskbar_hidden)
+        .then(sys::autohide)
+        .flatten()
+        .unwrap_or(before.autohide);
     let (time, date) = sys::clock_text();
     let mut windows = sys::running_windows(&before.windows);
     // Windows lists them front to back: the buttons would change places at every switch.
@@ -274,7 +300,7 @@ fn look(before: Snapshot, seen: bool, tray: bool) -> Snapshot {
     windows.sort_by_key(|w| place(w.hwnd));
     Snapshot {
         windows,
-        tray: if tray { sys::tray_icons() } else { before.tray },
+        tray: tray.then(sys::tray_icons).flatten().unwrap_or(before.tray),
         time,
         date,
         taskbar_hidden,
@@ -286,6 +312,21 @@ impl SysStrip {
     fn take(&mut self, now: Snapshot, cx: &mut Context<Self>) {
         self.taskbar_busy = false;
         self.sync_taskbar(now.taskbar_hidden, cx);
+        // Notification area icons: read once per handle (a program changing its icon gives a
+        // new one), and again while that fails: an icon its program was just replacing never
+        // showed.
+        let mut read = false;
+        for icon in now.tray.iter().map(|t| t.icon) {
+            if matches!(self.tray_icons.get(&icon), Some(Some(_))) {
+                continue;
+            }
+            let picture = sys::tray_pixels(icon).and_then(TrayPicture::new);
+            read |= picture.is_some();
+            self.tray_icons.insert(icon, picture);
+        }
+        if read {
+            cx.notify();
+        }
         if now == self.now {
             return;
         }
@@ -316,9 +357,8 @@ impl SysStrip {
             )
             .detach();
         }
-        // Notification area icons: read once per handle (a program changing its icon gives a
-        // new one); handles gone are forgotten, their pictures too: a program drawing its icon
-        // anew all the time (a traffic or temperature meter) filled the graphics memory.
+        // Icons gone are forgotten, their pictures too: a program drawing its icon anew all the
+        // time (a traffic or temperature meter) filled the graphics memory.
         let gone = self
             .tray_icons
             .extract_if(|handle, _| !now.tray.iter().any(|t| t.icon == *handle));
@@ -339,18 +379,36 @@ impl SysStrip {
                 crate::media::drop_image_later(image, cx);
             }
         }
-        for icon in now.tray.iter().map(|t| t.icon) {
-            if self.tray_icons.contains_key(&icon) {
-                continue;
-            }
-            let picture = sys::tray_pixels(icon).and_then(TrayPicture::new);
-            self.tray_icons.insert(icon, picture);
-        }
         let same = self.now.draws_as(&now);
         self.now = now;
         if !same {
             cx.notify();
         }
+    }
+
+    /// Sends a click to a notification icon, and looks at the icons again soon after.
+    fn click_tray(
+        &self,
+        toolbar: isize,
+        command: i32,
+        click: sys::TrayClick,
+        cx: &mut Context<Self>,
+    ) {
+        off_ui(move || sys::click_tray(toolbar, command, click));
+        cx.spawn(
+            async move |this: gpui::WeakEntity<Self>, cx: &mut gpui::AsyncApp| {
+                cx.background_executor().timer(AFTER_CLICK).await;
+                let Ok(before) = this.update(cx, |strip, _| strip.now.clone()) else {
+                    return;
+                };
+                let now = cx
+                    .background_executor()
+                    .spawn(async move { look(before, true, true) })
+                    .await;
+                let _ = this.update(cx, |strip, cx| strip.take(now, cx));
+            },
+        )
+        .detach();
     }
 
     /// The taskbar is hidden while SH has a window and the user hid it from SH, and shown
@@ -436,12 +494,25 @@ fn separator() -> gpui::Div {
 }
 
 impl Render for SysStrip {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let now = &self.now;
         let me = cx.entity();
+        // In a narrow window (half the screen) the icons would push the tabs and the search box
+        // out: as many as fit in the strip's share, beside Windows' own, the taskbar button and
+        // the clock.
+        let width = |px: gpui::Pixels| f32::from(px + theme::s_2());
+        let (button, icon) = (width(theme::h_ctl()), width(theme::s_24()));
+        let own = now.tray.iter().filter(|t| t.system).count();
+        let kept = f32::from(u16::try_from(own).unwrap_or(u16::MAX)).mul_add(icon, button * 4.);
+        let (shown, icons) = fitting(
+            f32::from(window.viewport_size().width).mul_add(SHARE, -kept),
+            (now.windows.len(), button),
+            (now.tray.len() - own, icon),
+        );
+        let left_out = now.tray.len() - own - icons;
         // The programs' windows: a click brings one forward (restored if minimized), or
-        // minimizes it when it is in front already.
-        let buttons = now.windows.iter().take(MAX_BUTTONS).map(|w| {
+        // minimizes it when it was in front already.
+        let buttons = now.windows.iter().take(shown).map(|w| {
             let hwnd = w.hwnd;
             let icon = w
                 .exe
@@ -465,9 +536,26 @@ impl Render for SysStrip {
                         crate::workspace::tooltip(title)(window, cx)
                     }
                 })
-                .on_click(move |_, _, cx| {
-                    cx.stop_propagation();
-                    off_ui(move || sys::activate(hwnd));
+                .on_mouse_move({
+                    let me = me.clone();
+                    move |e, _, cx| {
+                        if e.pressed_button.is_none() {
+                            me.update(cx, |strip, _| strip.front = sys::front_window());
+                        }
+                    }
+                })
+                .on_click({
+                    let me = me.clone();
+                    move |_, _, cx| {
+                        cx.stop_propagation();
+                        let was_front = me.update(cx, |strip, _| {
+                            let was_front = strip.front == hwnd;
+                            // For another click without moving the pointer.
+                            strip.front = if was_front { 0 } else { hwnd };
+                            was_front
+                        });
+                        off_ui(move || sys::activate(hwnd, was_front));
+                    }
                 })
         });
         // The notification area: a small button per icon; a click, double click or right click
@@ -476,6 +564,8 @@ impl Render for SysStrip {
             .tray
             .iter()
             .enumerate()
+            // Programs' come first, those behind the taskbar's arrow before the others.
+            .skip(left_out)
             .filter_map(|(ix, t)| {
                 let image = self.tray_icons.get(&t.icon)?.as_ref()?.shown();
                 let (toolbar, command) = (t.toolbar, t.command);
@@ -491,19 +581,24 @@ impl Render for SysStrip {
                     .cursor_pointer()
                     .hover(|s| s.bg(theme::wash_strong()))
                     .child(img(image).size(theme::s_16()))
-                    .on_click(move |e, _, cx| {
+                    .on_click(cx.listener(move |strip, e: &gpui::ClickEvent, _, cx| {
                         cx.stop_propagation();
-                        let click = if e.click_count() >= 2 {
-                            sys::TrayClick::Double
+                        // As Windows counts them: every second press is the double click's.
+                        let click = if e.click_count().is_multiple_of(2) {
+                            sys::TrayClick::Second
                         } else {
                             sys::TrayClick::Left
                         };
-                        off_ui(move || sys::click_tray(toolbar, command, click));
-                    })
-                    .on_mouse_down(gpui::MouseButton::Right, move |_, _, cx| {
-                        cx.stop_propagation();
-                        off_ui(move || sys::click_tray(toolbar, command, sys::TrayClick::Right));
-                    });
+                        strip.click_tray(toolbar, command, click, cx);
+                    }))
+                    // Let go, not pressed: the menu opens under the pointer, and letting go over
+                    // it picked an item or closed it.
+                    .on_aux_click(cx.listener(move |strip, e: &gpui::ClickEvent, _, cx| {
+                        if e.is_right_click() {
+                            cx.stop_propagation();
+                            strip.click_tray(toolbar, command, sys::TrayClick::Right, cx);
+                        }
+                    }));
                 Some(if t.tip.is_empty() {
                     button.into_any_element()
                 } else {
@@ -537,7 +632,7 @@ impl Render for SysStrip {
             .items_center()
             .gap(theme::s_2())
             .children(buttons)
-            .when(!now.windows.is_empty(), |d| d.child(separator()))
+            .when(shown > 0, |d| d.child(separator()))
             .children(tray)
             // Windows 11 has no readable notification area: its quick settings panel instead.
             .when(now.tray.is_empty(), |d| {
@@ -595,5 +690,21 @@ impl Render for SysStrip {
                         }),
                 )
             })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_narrow_window_leaves_icons_out_before_buttons() {
+        // A wide window: all of them.
+        assert_eq!(fitting(700., (4, 34.), (12, 26.)), (4, 12));
+        // Half the screen: the buttons stay, some icons go.
+        assert_eq!(fitting(240., (4, 34.), (12, 26.)), (4, 4));
+        assert_eq!(fitting(100., (4, 34.), (12, 26.)), (2, 1));
+        assert_eq!(fitting(0., (4, 34.), (12, 26.)), (0, 0));
+        assert_eq!(fitting(-50., (4, 34.), (12, 26.)), (0, 0));
     }
 }
