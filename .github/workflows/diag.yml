@@ -10,7 +10,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        what: [update]
+        what: [strip-new]
     steps:
       - uses: actions/checkout@v4
       - if: matrix.what == 'update'
@@ -21,14 +21,14 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           get() { gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$1/artifacts" -q ".artifacts[]|select(.name==\"$2\")|.id")/zip" > $3; }
-          get 51289820072 SH_v30 old.zip; get 51607708068 SH_v36 mid.zip; get 51617163093 SH_v37 new.zip || true
+          get 51289820072 SH_v30 old.zip; get 51607708068 SH_v36 mid.zip; get 51621245774 SH_v38 new.zip || true
           ls -la *.zip
       - if: matrix.what == 'update'
         shell: powershell
         run: ./update.ps1
       - if: matrix.what == 'strip-new'
         shell: powershell
-        run: Expand-Archive new.zip x; ./strip.ps1 -Exe (Resolve-Path x\SH_v37.exe).Path -Name new
+        run: Expand-Archive new.zip x; ./strip.ps1 -Exe (Resolve-Path x\SH_v38.exe).Path -Name new
       - if: matrix.what == 'strip-old'
         shell: powershell
         run: Expand-Archive mid.zip x; ./strip.ps1 -Exe (Resolve-Path x\SH_v36.exe).Path -Name old
