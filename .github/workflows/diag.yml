@@ -10,7 +10,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        what: [strip-old]
+        what: [exp]
     steps:
       - uses: actions/checkout@v4
       - if: matrix.what == 'update'
@@ -32,3 +32,6 @@ jobs:
       - if: matrix.what == 'strip-old'
         shell: powershell
         run: Expand-Archive mid.zip x; ./strip.ps1 -Exe (Resolve-Path x\SH_v36.exe).Path -Name old
+      - if: matrix.what == 'exp'
+        shell: powershell
+        run: ./exp.ps1 -Name exp
