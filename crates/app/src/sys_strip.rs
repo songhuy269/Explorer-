@@ -112,8 +112,8 @@ struct TrayPicture {
 }
 
 impl TrayPicture {
-    fn new(picture: arke_core::thumbs::Thumbnail) -> Option<Self> {
-        let copy = flipped(&picture.rgba).and_then(|(for_dark, rgba)| {
+    fn new(picture: arke_core::thumbs::Thumbnail, system: bool) -> Option<Self> {
+        let copy = flipped(&picture.rgba, system).and_then(|(for_dark, rgba)| {
             let copy = arke_core::thumbs::Thumbnail {
                 rgba,
                 ..picture.clone()
@@ -139,7 +139,8 @@ impl TrayPicture {
 /// own are (network, sound, battery), or a dark one for a light taskbar: the same with its grays
 /// turned round, for the title bar it can't be seen on, and whether that is the dark theme's. A
 /// mark in a color (the red cross of no network) keeps its color. `None` for any other picture.
-pub(crate) fn flipped(rgba: &[u8]) -> Option<(bool, Vec<u8>)> {
+/// `system`: it is one of Windows' own, a glyph however little of it such a mark leaves.
+pub(crate) fn flipped(rgba: &[u8], system: bool) -> Option<(bool, Vec<u8>)> {
     /// Widest spread between a pixel's channels for it to count as gray.
     const GRAY_SPREAD: u8 = 24;
     /// Grays from here up are light, and up to here dark.
@@ -161,7 +162,7 @@ pub(crate) fn flipped(rgba: &[u8]) -> Option<(bool, Vec<u8>)> {
         }
     }
     // Mostly gray (a white letter on a colored tile isn't), and nearly all of that on one side.
-    if all == 0 || grays * 10 < all * 6 {
+    if all == 0 || grays * 10 < all * if system { 2 } else { 6 } {
         return None;
     }
     let for_dark = if light * 10 >= grays * 9 {
@@ -316,11 +317,11 @@ impl SysStrip {
         // new one), and again while that fails: an icon its program was just replacing never
         // showed.
         let mut read = false;
-        for icon in now.tray.iter().map(|t| t.icon) {
+        for (icon, system) in now.tray.iter().map(|t| (t.icon, t.system)) {
             if matches!(self.tray_icons.get(&icon), Some(Some(_))) {
                 continue;
             }
-            let picture = sys::tray_pixels(icon).and_then(TrayPicture::new);
+            let picture = sys::tray_pixels(icon).and_then(|p| TrayPicture::new(p, system));
             read |= picture.is_some();
             self.tray_icons.insert(icon, picture);
         }
@@ -687,6 +688,13 @@ impl Render for SysStrip {
                         .on_click(|_, _, cx| {
                             cx.stop_propagation();
                             off_ui(sys::open_calendar);
+                        })
+                        // Windows 10 has them behind a button of the taskbar's own.
+                        .on_aux_click(|e, _, cx| {
+                            if e.is_right_click() {
+                                cx.stop_propagation();
+                                off_ui(|| sys::open_panel(false));
+                            }
                         }),
                 )
             })

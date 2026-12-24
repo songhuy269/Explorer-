@@ -142,8 +142,11 @@ fn white_tray_icons_get_a_dark_copy() {
         [255, 255, 255, 90],
         [200, 30, 40, 255],
     );
-    let (for_dark, copy) =
-        flipped(&px(&[(white, 60), (edge, 20), (red, 25), ([0; 4], 151)])).expect("a white glyph");
+    let (for_dark, copy) = flipped(
+        &px(&[(white, 60), (edge, 20), (red, 25), ([0; 4], 151)]),
+        false,
+    )
+    .expect("a white glyph");
     assert!(!for_dark, "the copy is for the light theme");
     assert_eq!(copy[..4], [0, 0, 0, 255]);
     assert_eq!(
@@ -152,15 +155,22 @@ fn white_tray_icons_get_a_dark_copy() {
         "as see-through as before"
     );
     assert_eq!(copy[80 * 4..][..4], red);
+    // The sound icon without a device: a large red mark over little of the speaker.
+    let muted = px(&[(white, 30), (red, 60), ([0; 4], 166)]);
+    assert!(flipped(&muted, true).is_some());
+    assert_eq!(flipped(&muted, false), None, "a program's own colors");
     // A dark glyph gets one for the dark theme.
-    let (for_dark, copy) = flipped(&px(&[([20, 20, 20, 255], 80)])).expect("a dark glyph");
+    let (for_dark, copy) = flipped(&px(&[([20, 20, 20, 255], 80)]), false).expect("a dark glyph");
     assert!(for_dark);
     assert_eq!(copy[..4], [235, 235, 235, 255]);
     // A program's own picture stays as it is: a white letter on blue, a page with an outline.
     assert_eq!(
-        flipped(&px(&[([0, 104, 255, 255], 160), (white, 60)])),
+        flipped(&px(&[([0, 104, 255, 255], 160), (white, 60)]), false),
         None
     );
-    assert_eq!(flipped(&px(&[(white, 100), ([40, 40, 40, 255], 60)])), None);
-    assert_eq!(flipped(&px(&[([0; 4], 256)])), None);
+    assert_eq!(
+        flipped(&px(&[(white, 100), ([40, 40, 40, 255], 60)]), false),
+        None
+    );
+    assert_eq!(flipped(&px(&[([0; 4], 256)]), true), None);
 }

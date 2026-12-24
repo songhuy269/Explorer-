@@ -708,6 +708,8 @@ pub fn open_calendar() {
         .and_then(|notify| find_child(Some(notify), None, w!("TrayClockWClass")));
     allow_front();
     match clock {
+        // A hidden taskbar's clock takes the click and opens nothing: Windows' shortcut does.
+        Some(_) if taskbar_hidden() => press_calendar_keys(),
         Some(clock) => {
             let at = LPARAM((8 << 16) | 8);
             // SAFETY: posting messages to a window; a window gone makes them fail, ignored.
@@ -718,6 +720,37 @@ pub fn open_calendar() {
         }
         None => open_panel(false),
     }
+}
+
+/// Win+Alt+D, Windows' own shortcut for the taskbar's calendar.
+fn press_calendar_keys() {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{
+        INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS, KEYBDINPUT, KEYEVENTF_KEYUP, SendInput,
+        VIRTUAL_KEY, VK_D, VK_LWIN, VK_MENU,
+    };
+    let key = |vk: VIRTUAL_KEY, flags: KEYBD_EVENT_FLAGS| INPUT {
+        r#type: INPUT_KEYBOARD,
+        Anonymous: INPUT_0 {
+            ki: KEYBDINPUT {
+                wVk: vk,
+                wScan: 0,
+                dwFlags: flags,
+                time: 0,
+                dwExtraInfo: 0,
+            },
+        },
+    };
+    let down = KEYBD_EVENT_FLAGS(0);
+    let keys = [
+        key(VK_LWIN, down),
+        key(VK_MENU, down),
+        key(VK_D, down),
+        key(VK_D, KEYEVENTF_KEYUP),
+        key(VK_MENU, KEYEVENTF_KEYUP),
+        key(VK_LWIN, KEYEVENTF_KEYUP),
+    ];
+    // SAFETY: the array is valid for the call, and the size is that of its elements.
+    unsafe { SendInput(&keys, i32::try_from(size_of::<INPUT>()).unwrap_or(0)) };
 }
 
 /// SH is in front (the user just clicked it): any program may take the front next, for the
