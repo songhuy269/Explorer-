@@ -5,14 +5,14 @@ function Check($ok, $what) { if ($ok) { "ok    $what" } else { "FAIL  $what"; $s
 function Open-Exe($exe, $more) { $p = if ($more) { Start-Process $exe -ArgumentList $more -PassThru } else { Start-Process $exe -PassThru }; if (-not $p.WaitForExit(60000)) { "   still there after 60 s: '$($p.MainWindowTitle)'" } }
 $h = "$env:LOCALAPPDATA\Programs\SH\SH.exe"; $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
 $from = "$env:APPDATA\Arke"; New-Item -ItemType Directory -Force $from | Out-Null
-$settings = @{ start_location = 'last_session'; onboarding_done = $true; onboarding_offered = $true; whats_new_auto = $false; update_auto = $false; welcome_seen = $true; confirm_close_tabs = $false; autostart = $true; start_menu = $true; double_click_closes_tab = $true; open_folders_in_arke = $true }
+$settings = @{ start_location = 'last_session'; onboarding_done = $true; onboarding_offered = $true; whats_new_auto = $false; update_auto = $false; welcome_seen = $true; confirm_close_tabs = $false; autostart = $true; global_search = $true; start_menu = $true; double_click_closes_tab = $true; open_folders_in_arke = $true }
 $session = @{ session_windows = @(@{ active = 1; place = @{ x = 40; y = 30; width = 940; height = 600; maximized = $false }; tabs = @(@{ panes = @('C:\Windows'); active_pane = 0; ratio = 0.5 }, @{ panes = @('C:\Users'); active_pane = 0; ratio = 0.5 }) }) }
 [IO.File]::WriteAllText("$from\settings.json", ($settings | ConvertTo-Json -Depth 8)); [IO.File]::WriteAllText("$from\session.json", ($session | ConvertTo-Json -Depth 8))
 New-Item -ItemType Directory -Force "$env:LOCALAPPDATA\SH\ClaudeAccount2" | Out-Null; Set-Content "$env:LOCALAPPDATA\SH\ClaudeAccount2\keep.txt" 'mine'
 cmdkey '/generic:Arke:sftp://bob@nas.local:22' /user:bob /pass:secret | Out-Null
 "--- before: v40"
 Open-Exe $Old; Start-Sleep 20
-Start-Process $h -ArgumentList '--indexd', 'install', '--user', $sid -Wait; Get-Service ArkeIndex | Format-Table Name, DisplayName, Status -HideTableHeaders | Out-String | ForEach-Object Trim
+Start-Process $h -ArgumentList '--indexd', 'install', '--user', $sid -Wait; Start-Process $h -ArgumentList '--quit' -Wait; Start-Sleep 3; Start-Process $h; Start-Sleep 20; Get-Service ArkeIndex | Format-Table Name, DisplayName, Status -HideTableHeaders | Out-String | ForEach-Object Trim
 Get-ChildItem $env:APPDATA\Arke, $env:LOCALAPPDATA\Arke | ForEach-Object { "   $($_.FullName)" }
 $links = "$env:APPDATA\Microsoft\Windows\Start Menu\Programs"
 Get-ChildItem $links -Recurse -Include Arke.lnk, SH.lnk | ForEach-Object { "   $($_.FullName)" }
@@ -32,6 +32,7 @@ $l = @(Get-ChildItem $links -Recurse -Include Arke.lnk, SH.lnk); $l | ForEach-Ob
 $c = (cmdkey /list) -join "`n"; Check ($c -match 'SH:sftp://bob@nas' -and $c -notmatch 'Arke:') 'the saved password goes by SH'
 "--- service"
 "   log: $((Select-String "$env:LOCALAPPDATA\SH\sh.log" -Pattern 'index service|search service|journal|taken over|saved passwords|shortcut' | Select-Object -Last 10 | ForEach-Object Line) -join "`n        ")"
+Check ((Get-Service ArkeIndex).Status -eq 'Running') "the new SH uses the service by the old name until it is replaced ($((Get-Service ArkeIndex).Status))"
 Start-Process $h -ArgumentList '--indexd', 'install', '--user', $sid -Wait
 Check (-not (Get-Service ArkeIndex -ErrorAction SilentlyContinue)) 'the service by the old name is gone'
 Check ([bool](Get-Service SHIndex -ErrorAction SilentlyContinue)) 'SHIndex is there'; Get-Service SHIndex -ErrorAction SilentlyContinue | ForEach-Object { "   $($_.Name) '$($_.DisplayName)'" }
@@ -41,7 +42,7 @@ Start-Process $h -ArgumentList '--quit' -Wait; Start-Sleep 4; Start-Process $h; 
 $svc = Get-Service SHIndex; Check ($svc.Status -eq 'Running') "SH uses SHIndex ($($svc.Status))"
 Get-Process sh-indexd, arke* -ErrorAction SilentlyContinue | ForEach-Object { "   process $($_.Name) $($_.Path)" }
 Check (-not (Test-Path $env:APPDATA\Arke) -and -not (Test-Path $env:LOCALAPPDATA\Arke)) 'no folder by the old name comes back'
-Check (-not (Select-String "$env:LOCALAPPDATA\SH\sh.log" -Pattern 'panic|\[crash\]| ERROR ')) 'nothing wrong in the log'
+Check (-not (Select-String "$env:LOCALAPPDATA\SH\sh.log" -Pattern 'ServicePlaceholder|panic|\[crash\]| ERROR ')) 'nothing wrong in the log'
 "--- what Windows still knows by the old name"
 Add-Type @'
 using System; using System.Text; using System.Runtime.InteropServices; using System.Collections.Generic;
