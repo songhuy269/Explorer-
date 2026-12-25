@@ -10,7 +10,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        what: [strip-new]
+        what: [pc]
     steps:
       - uses: actions/checkout@v4
       - if: matrix.what == 'update'
@@ -35,3 +35,6 @@ jobs:
       - if: matrix.what == 'exp'
         shell: powershell
         run: ./exp.ps1 -Name exp
+      - if: matrix.what == 'pc'
+        shell: powershell
+        run: Expand-Archive new.zip x; ./pc.ps1 -Exe (Get-ChildItem x\SH_v*.exe | Select-Object -First 1).FullName -Name pc
