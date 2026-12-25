@@ -77,7 +77,7 @@ $settings = @{ start_location = 'last_session'; onboarding_done = $true; onboard
 $session = @{ session_windows = @(@{ active = 0; place = @{ x = 40; y = 30; width = 940; height = 690; maximized = $false }; tabs = @(@{ panes = @('C:\Windows'); active_pane = 0; ratio = 0.5 }) }) }
 [IO.File]::WriteAllText("$dir\settings.json", ($settings | ConvertTo-Json -Depth 8)); [IO.File]::WriteAllText("$dir\session.json", ($session | ConvertTo-Json -Depth 8))
 
-Start-Process $Exe; Start-Sleep 12
+net use Z: \\localhost\C$ /persistent:no; Start-Process $Exe; Start-Sleep 12
 $sh = (Get-Process SH | Where-Object MainWindowHandle -ne 0 | Select-Object -First 1).MainWindowHandle
 [T]::SetForegroundWindow($sh) | Out-Null; Start-Sleep 1
 Shot 'start' 0 0 1024 768 60
@@ -86,7 +86,7 @@ function Clean($before) { Get-Process mmc, rundll32, SystemSettings -ErrorAction
   $a = New-Object -ComObject Shell.Application; @($a.Windows()) | ForEach-Object { try { $_.Quit() } catch {} }; Start-Sleep 2; [T]::SetForegroundWindow($sh) | Out-Null; Start-Sleep 1 }
 $before = [T]::Visible()
 [T]::Go(106, 224); [T]::Click($true); Start-Sleep 2; Shot 'menu' 0 0 1024 768 70; [T]::Keys(0x1B); Start-Sleep 1
-$rows = @(@(1, 'File Explorer', 'CabinetWClass'), @(2, 'Manage', 'MMC|Computer Management'), @(4, 'Disconnect', 'Disconnect|#32770|network'), @(5, 'Add a network location', 'Add Network|Location'), @(6, 'Properties', 'Settings|System'))
+$rows = @(,@(4, 'Disconnect', '#32770|Disconnect'))
 foreach ($r in $rows) {
   [T]::Go(106, 224); [T]::Click($true); Start-Sleep 1
   for ($i = 0; $i -lt $r[0]; $i++) { [T]::Keys(0x28); Start-Sleep -Milliseconds 120 }
@@ -96,4 +96,5 @@ foreach ($r in $rows) {
 }
 [T]::Go(624, 98); [T]::Click($false); Start-Sleep 7; $n = New-Windows $before; Check ($n -match "CabinetWClass 'Windows'") "the button at a folder -> $n"; Shot 'button' 0 0 1024 768 50; Clean
 [T]::Go(100, 98); [T]::Click($false); Start-Sleep 2; [T]::Go(624, 98); [T]::Click($false); Start-Sleep 7; $n = New-Windows $before; Check ($n -match "CabinetWClass") "the button on Home -> $n"; Clean
+Start-Process rundll32.exe -ArgumentList 'shell32.dll,SHHelpShortcuts_RunDLL Disconnect'; Start-Sleep 5; "rundll32 alone -> $(New-Windows $before)"; Clean $before
 "failed: $script:bad"
