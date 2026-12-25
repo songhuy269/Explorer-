@@ -741,6 +741,11 @@ impl Workspace {
                     this.open_apps_menu(e.position(), cx);
                 }))
                 .into_any_element(),
+            super::browser_page::explorer_button("strip-explorer")
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                    this.open_file_explorer(cx);
+                }))
+                .into_any_element(),
             strip_drag_area(cx)
                 .debug_selector(|| "strip-drag".to_owned())
                 .flex_1()

@@ -22,6 +22,7 @@ use crate::explorer::{
     Cues, MenuCommand, MenuConfirm, MenuDismiss, MenuDown, MenuEnd, MenuHome, MenuLeft, MenuRight,
     MenuUp, access_key_text, access_text, assign_access, fixed_by_path, glyph_for, submenu_chevron,
 };
+use crate::platform::programs::desktop::PcTool;
 use crate::settings::{FAVORITES_MAX, Settings, SettingsStore};
 use crate::shell::{Access, Place, PlaceKind};
 use crate::theme::{self, UiFont as _};
@@ -118,6 +119,13 @@ pub(super) const fn menu_glyph(action: &SidebarAction) -> Option<Icon> {
     Some(match action {
         A::OpenRecycleInNewTab | A::SwitchToTab(_) | A::OpenApp(_) => Icon::TabOpen,
         A::OpenAdminPowerShell => Icon::Terminal,
+        A::PcTool(tool) => match tool {
+            PcTool::Explorer => Icon::External,
+            PcTool::Manage => Icon::Drive,
+            PcTool::Disconnect => Icon::Power,
+            PcTool::AddLocation => Icon::Globe,
+            PcTool::Properties => Icon::Info,
+        },
         A::Unsplit(_) | A::SplitWithActive(_) => Icon::Split,
         A::TogglePinTab(_) => Icon::Pin,
         A::MoveToList(_) => Icon::ViewList,
@@ -194,7 +202,9 @@ fn access_name(label: &str, action: &SidebarAction) -> Option<&'static str> {
     Some(match action {
         A::OpenInNewTab(_) | A::OpenRecycleInNewTab => "open_tab",
         // SH's rows take none.
-        A::OpenApp(_) | A::OpenAdminPowerShell | A::SplitWithActive(_) => return None,
+        A::OpenApp(_) | A::OpenAdminPowerShell | A::PcTool(_) | A::SplitWithActive(_) => {
+            return None;
+        }
         // "Add" and "Remove" are one row with two texts, and each has its own letter.
         A::TogglePin(_) if label != t!("sidebar.remove_favorite") => "fav_add",
         A::TogglePin(_) => "fav_remove",
@@ -301,6 +311,7 @@ const fn menu_group(action: &SidebarAction) -> u8 {
         | A::OpenRecycleInNewTab
         | A::OpenApp(_)
         | A::OpenAdminPowerShell
+        | A::PcTool(PcTool::Explorer)
         | A::OpenFile(_)
         | A::OpenAsFolder(_)
         | A::RevealFile(_)
@@ -324,7 +335,8 @@ const fn menu_group(action: &SidebarAction) -> u8 {
         | A::ForgetShare(_)
         | A::ForgetRemote(_)
         | A::RequireSecure(_)
-        | A::MapDrive => 2,
+        | A::MapDrive
+        | A::PcTool(PcTool::Manage | PcTool::Disconnect | PcTool::AddLocation) => 2,
         A::OpenTerminal(_)
         | A::OpenInExplorer(_)
         | A::CutItem(_)
@@ -334,6 +346,7 @@ const fn menu_group(action: &SidebarAction) -> u8 {
         | A::DeleteFolder { .. }
         | A::CopyPath(_)
         | A::Properties(..)
+        | A::PcTool(PcTool::Properties)
         | A::MoreOptions(_) => 3,
         A::TogglePinTab(_) | A::RenameTab(_) | A::DuplicateTab(_) => 4,
         A::CloseTab(_)

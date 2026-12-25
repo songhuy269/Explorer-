@@ -289,6 +289,8 @@ const STAYS_LOCAL: &[&str] = &[
     "workspace/browser_page.rs refresh_button",
     "workspace/browser_page.rs dock_button_look",
     "workspace/browser_page.rs dock_button",
+    "workspace/browser_page.rs explorer_button",
+    "workspace/browser_page.rs strip_button",
     // The layout editor's choices of the pane bar's states: one stop of its own keyboard walk
     // each (the editor takes every key), lit by its cursor, not focusable controls.
     "workspace/edit_layout.rs chip",

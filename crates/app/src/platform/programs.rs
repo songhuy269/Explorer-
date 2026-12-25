@@ -27,22 +27,14 @@ mod imp {
 
     pub(crate) mod desktop {
         pub(crate) use arke_platform::windows::taskbar::{
-            RunningWindow, TrayClick, TrayIcon, activate, autohide, click_tray, clock_text,
-            front_window, hide_taskbar, in_sight, open_calendar, open_panel, rescue,
-            running_windows, show_taskbar, taskbar_hidden, tray_icons,
+            PcTool, TrayClick, TrayIcon, autohide, click_tray, clock_text, hide_taskbar, in_sight,
+            open_calendar, open_panel, open_pc_tool, rescue, show_taskbar, taskbar_hidden,
+            tray_icons,
         };
 
         /// The picture of a notification area icon.
         pub(crate) fn tray_pixels(icon: isize) -> Option<arke_core::thumbs::Thumbnail> {
             arke_platform::windows::icons::hicon_pixels(icon)
-        }
-
-        /// A program's own icon.
-        pub(crate) fn program_icon(
-            exe: &std::path::Path,
-            px: u32,
-        ) -> Option<arke_core::thumbs::Thumbnail> {
-            arke_platform::windows::icons::file_icon(exe, px)
         }
     }
 
@@ -151,14 +143,17 @@ mod imp {
     }
 
     pub(crate) mod desktop {
-        use std::path::{Path, PathBuf};
+        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        pub(crate) enum PcTool {
+            Explorer,
+            Manage,
+            Disconnect,
+            AddLocation,
+            Properties,
+        }
 
-        #[derive(Clone, Debug, PartialEq, Eq)]
-        pub(crate) struct RunningWindow {
-            pub(crate) hwnd: isize,
-            pub(crate) pid: u32,
-            pub(crate) title: String,
-            pub(crate) exe: Option<PathBuf>,
+        pub(crate) fn open_pc_tool(_: PcTool) -> bool {
+            false
         }
 
         #[derive(Clone, Debug, PartialEq, Eq)]
@@ -180,16 +175,9 @@ mod imp {
         pub(crate) fn in_sight() -> bool {
             false
         }
-        pub(crate) fn running_windows(_: &[RunningWindow]) -> Vec<RunningWindow> {
-            Vec::new()
-        }
         pub(crate) fn tray_icons() -> Option<Vec<TrayIcon>> {
             Some(Vec::new())
         }
-        pub(crate) fn front_window() -> isize {
-            0
-        }
-        pub(crate) fn activate(_: isize, _: bool) {}
         pub(crate) fn click_tray(_: isize, _: i32, _: TrayClick) {}
         pub(crate) fn clock_text() -> (String, String) {
             (String::new(), String::new())
@@ -206,9 +194,6 @@ mod imp {
         pub(crate) fn show_taskbar(_: bool) {}
         pub(crate) fn rescue() {}
         pub(crate) fn tray_pixels(_: isize) -> Option<arke_core::thumbs::Thumbnail> {
-            None
-        }
-        pub(crate) fn program_icon(_: &Path, _: u32) -> Option<arke_core::thumbs::Thumbnail> {
             None
         }
     }

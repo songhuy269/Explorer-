@@ -504,6 +504,13 @@ impl Sidebar {
                             }),
                         ),
                     )
+                    .child(
+                        crate::workspace::browser_page::explorer_button("new-explorer").on_click(
+                            self.on_window(|this, _: &gpui::ClickEvent, _, cx| {
+                                this.open_file_explorer(cx);
+                            }),
+                        ),
+                    )
                     .child(Workspace::workspaces_button(self.workspace.clone()))
                     .child(tab_layout_button(false)),
             });

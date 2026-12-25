@@ -71,6 +71,8 @@ pub(super) enum SidebarAction {
     OpenApp(super::browser_page::DockApp),
     /// SH: PowerShell as administrator, in a window of its own (the Apps menu).
     OpenAdminPowerShell,
+    /// SH: what Windows' own menu of This PC opens (the This PC heading's menu).
+    PcTool(crate::platform::programs::desktop::PcTool),
     OpenInNewTab(PathBuf),
     /// A folder in a window of its own (#940).
     OpenInNewWindow(PathBuf),

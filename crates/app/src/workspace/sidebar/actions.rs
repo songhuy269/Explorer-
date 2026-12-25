@@ -114,6 +114,7 @@ impl Workspace {
             SidebarAction::OpenRecycleInNewTab => self.open_recycle(true, window, cx),
             SidebarAction::OpenApp(app) => self.open_dock_tab(app, window, cx),
             SidebarAction::OpenAdminPowerShell => self.open_admin_powershell(cx),
+            SidebarAction::PcTool(tool) => crate::sys_strip::open_pc_tool(tool),
             SidebarAction::EmptyRecycleBin => {
                 self.ask_recycle_whole(crate::recycle_bin::Job::Purge, window, cx);
             }

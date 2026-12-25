@@ -1315,6 +1315,20 @@ pub(super) fn dock_button(id: &'static str, app: Option<DockApp>) -> gpui::State
         Some(app) => (t!("browser.new_tab", app = app_name(app)), app_icon(app)),
         None => (t!("browser.apps"), Icon::Feedback),
     };
+    strip_button(id, tip, icon)
+}
+
+/// The button after those: Windows' own File Explorer ([`Workspace::open_file_explorer`]).
+pub(super) fn explorer_button(id: &'static str) -> gpui::Stateful<gpui::Div> {
+    strip_button(id, t!("pc.explorer"), Icon::Folder)
+        .tooltip(super::tooltip(t!("pc.explorer").to_string()))
+}
+
+fn strip_button(
+    id: &'static str,
+    tip: std::borrow::Cow<'static, str>,
+    icon: Icon,
+) -> gpui::Stateful<gpui::Div> {
     div()
         .id(id)
         .a11y_button(tip)
@@ -1335,6 +1349,28 @@ pub(super) fn dock_button(id: &'static str, app: Option<DockApp>) -> gpui::State
 }
 
 impl Workspace {
+    /// Windows' File Explorer in a window of its own: at the folder in front, or at This PC while
+    /// a page or a program is.
+    pub(super) fn open_file_explorer(&self, cx: &Context<Self>) {
+        let folder = self
+            .sidebar_here(cx)
+            .filter(|path| self.dock_focus().is_none() && !arke_core::site::off_disk(path));
+        match folder {
+            Some(path) => {
+                self.active_view()
+                    .read(cx)
+                    .ask_shell("reveal", move |shell| {
+                        shell
+                            .reveal_in_explorer(&path, false)
+                            .map_err(|e| t!("error.reveal_failed", error = e).into_owned())
+                    });
+            }
+            None => {
+                crate::sys_strip::open_pc_tool(crate::platform::programs::desktop::PcTool::Explorer)
+            }
+        }
+    }
+
     /// The Apps button: a menu of the programs that open in a tab, at the pointer.
     pub(super) fn open_apps_menu(&mut self, at: gpui::Point<gpui::Pixels>, cx: &mut Context<Self>) {
         let items = MENU_APPS

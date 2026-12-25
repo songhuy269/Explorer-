@@ -1273,7 +1273,7 @@ fn loading_row(indent: Pixels) -> AnyElement {
 impl Workspace {
     /// The folder the sidebar marks as the current location. None while a page (Home, Settings...)
     /// covers the active tab: the folder under it isn't where the user is (#98).
-    fn sidebar_here(&self, cx: &App) -> Option<PathBuf> {
+    pub(in crate::workspace) fn sidebar_here(&self, cx: &App) -> Option<PathBuf> {
         if self.page_shown() {
             return None;
         }

@@ -308,6 +308,27 @@ pub(in crate::workspace) fn item_menu(item: Item, cx: &App) -> Vec<SidebarRow> {
             ));
         }
     }
+    // SH: what a right click on This PC has in File Explorer.
+    if item == Item::ThisPc {
+        use crate::platform::programs::desktop::PcTool;
+        items.extend([
+            row(t!("pc.explorer"), SidebarAction::PcTool(PcTool::Explorer)),
+            row(t!("pc.manage"), SidebarAction::PcTool(PcTool::Manage)),
+            row(t!("sidebar.map_drive"), SidebarAction::MapDrive),
+            row(
+                t!("pc.disconnect"),
+                SidebarAction::PcTool(PcTool::Disconnect),
+            ),
+            row(
+                t!("pc.add_location"),
+                SidebarAction::PcTool(PcTool::AddLocation),
+            ),
+            row(
+                t!("menu.properties"),
+                SidebarAction::PcTool(PcTool::Properties),
+            ),
+        ]);
+    }
     items.extend(arrange::item_rows(item, &shown));
     items.extend(Workspace::sidebar_space_menu(cx));
     items
@@ -347,5 +368,44 @@ impl Workspace {
         self.sidebar
             .update(cx, |sidebar, cx| sidebar.toggle_section(section, cx));
         cx.notify();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A right click on "This PC" in the sidebar has what File Explorer's menu of it has.
+    #[gpui::test]
+    fn this_pc_has_windows_own_rows(cx: &mut gpui::TestAppContext) {
+        use crate::platform::programs::desktop::PcTool;
+        let rows = cx.update(|cx| section_menu(SidebarSection::ThisPc, cx));
+        let tools: Vec<_> = rows
+            .iter()
+            .filter_map(|(_, action)| match action {
+                SidebarAction::PcTool(tool) => Some(*tool),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            tools,
+            [
+                PcTool::Explorer,
+                PcTool::Manage,
+                PcTool::Disconnect,
+                PcTool::AddLocation,
+                PcTool::Properties,
+            ]
+        );
+        assert!(
+            rows.iter()
+                .any(|(_, a)| matches!(a, SidebarAction::MapDrive))
+        );
+        let other = cx.update(|cx| section_menu(SidebarSection::Network, cx));
+        assert!(
+            !other
+                .iter()
+                .any(|(_, a)| matches!(a, SidebarAction::PcTool(_)))
+        );
     }
 }

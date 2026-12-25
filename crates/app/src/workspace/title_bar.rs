@@ -237,6 +237,11 @@ impl Workspace {
                         |this, e: &ClickEvent, _, cx| this.open_apps_menu(e.position(), cx),
                     )),
                 )
+                .child(
+                    super::browser_page::explorer_button("strip-explorer").on_click(cx.listener(
+                        |this, _: &ClickEvent, _, cx| this.open_file_explorer(cx),
+                    )),
+                )
             })
             // The empty title bar: the window's drag area, never narrower than its minimum.
             .child(

@@ -1,6 +1,5 @@
 //! SH: the parts of the Windows taskbar that SH's title bar shows, so SH can be a workspace that
-//! fills the screen: the programs with a window on the desktop (the taskbar's buttons), the date
-//! and time as the taskbar writes them, Windows' own panels behind the clock and the network and
+//! fills the screen: the notification area's icons, the date and time as the taskbar writes them, Windows' own panels behind the clock and the network and
 //! sound icons, and hiding the taskbar itself.
 //!
 //! The notification area's icons belong to Explorer and aren't readable from another program on
@@ -13,7 +12,6 @@ use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, RECT};
 use windows::Win32::Globalization::{
     DATE_SHORTDATE, GetDateFormatEx, GetTimeFormatEx, TIME_NOSECONDS,
 };
-use windows::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute};
 use windows::Win32::System::Threading::{
     OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
 };
@@ -22,35 +20,10 @@ use windows::Win32::UI::Shell::{
     ShellExecuteW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, FindWindowExW, FindWindowW, GW_OWNER, GWL_EXSTYLE, GetClassNameW,
-    GetForegroundWindow, GetWindow, GetWindowLongPtrW, GetWindowTextLengthW, GetWindowTextW,
-    GetWindowThreadProcessId, IsIconic, IsWindowVisible, SW_HIDE, SW_MINIMIZE, SW_RESTORE,
-    SW_SHOWNA, SW_SHOWNORMAL, SetForegroundWindow, ShowWindow, ShowWindowAsync, SwitchToThisWindow,
-    WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+    EnumWindows, FindWindowExW, FindWindowW, GetWindowTextLengthW, GetWindowThreadProcessId,
+    IsIconic, IsWindowVisible, SW_HIDE, SW_SHOWNA, SW_SHOWNORMAL, ShowWindow, ShowWindowAsync,
 };
 use windows::core::{BOOL, PCWSTR, PWSTR, w};
-
-/// A program's window as the taskbar shows it: a button.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct RunningWindow {
-    /// The window's handle.
-    pub hwnd: isize,
-    /// The program's process.
-    pub pid: u32,
-    /// Its title (the button's tooltip).
-    pub title: String,
-    /// The program's file, for its icon.
-    pub exe: Option<PathBuf>,
-}
-
-/// Desktop windows that are no program's button.
-const NOT_BUTTONS: [&str; 5] = [
-    "Progman",
-    "WorkerW",
-    "Shell_TrayWnd",
-    "Shell_SecondaryTrayWnd",
-    "Windows.UI.Core.CoreWindow",
-];
 
 /// Whether one of this process's own windows is in sight (shown and not minimized), so its title
 /// bar is worth keeping up to date.
@@ -81,120 +54,8 @@ fn pid_of(hwnd: HWND) -> u32 {
     pid
 }
 
-/// The windows the taskbar has a button for, front to back, leaving out this process's own.
-/// `known`: the windows of the look before, whose programs aren't asked for again.
-pub fn running_windows(known: &[RunningWindow]) -> Vec<RunningWindow> {
-    unsafe extern "system" fn each(hwnd: HWND, lparam: LPARAM) -> BOOL {
-        // SAFETY: lparam is the &mut Vec passed below, valid until EnumWindows returns.
-        let found = unsafe { &mut *(lparam.0 as *mut Vec<isize>) };
-        if is_button(hwnd) {
-            found.push(hwnd.0 as isize);
-        }
-        BOOL(1)
-    }
-    let mut handles: Vec<isize> = Vec::new();
-    // SAFETY: the callback only uses the address of `handles` while EnumWindows runs.
-    let _ = unsafe { EnumWindows(Some(each), LPARAM((&raw mut handles) as isize)) };
-    let me = std::process::id();
-    handles
-        .into_iter()
-        .filter_map(|raw| {
-            let hwnd = hwnd(raw);
-            let pid = pid_of(hwnd);
-            if pid == me {
-                return None;
-            }
-            let exe = known
-                .iter()
-                .find(|w| w.hwnd == raw && w.pid == pid)
-                .and_then(|w| w.exe.clone())
-                .filter(|exe| !is_frame_host(exe))
-                .or_else(|| {
-                    let exe = process_exe(pid)?;
-                    if is_frame_host(&exe) {
-                        return store_app(raw).or(Some(exe));
-                    }
-                    Some(exe)
-                });
-            Some(RunningWindow {
-                hwnd: raw,
-                pid,
-                title: title(hwnd),
-                exe,
-            })
-        })
-        .collect()
-}
-
-/// Windows' own program that holds the windows of all Store apps (Settings, Calculator).
-fn is_frame_host(exe: &std::path::Path) -> bool {
-    exe.file_name()
-        .is_some_and(|name| name.eq_ignore_ascii_case("ApplicationFrameHost.exe"))
-}
-
-/// The Store app whose window `raw` is, by its name in the shell's folder of apps, where its icon
-/// is: by the program that holds the window, they would all have the same one.
-fn store_app(raw: isize) -> Option<PathBuf> {
-    use windows::Win32::Storage::EnhancedStorage::PKEY_AppUserModel_ID;
-    use windows::Win32::UI::Shell::PropertiesSystem::{
-        IPropertyStore, SHGetPropertyStoreForWindow,
-    };
-    let _com = super::fileops::Com::init().ok()?;
-    // SAFETY: COM is started on this thread; a window gone makes the call fail.
-    let store: IPropertyStore = unsafe { SHGetPropertyStoreForWindow(hwnd(raw)) }.ok()?;
-    // SAFETY: a COM call on the store above.
-    let id = unsafe { store.GetValue(&PKEY_AppUserModel_ID) }.ok()?;
-    let id = id.to_string();
-    (!id.is_empty()).then(|| PathBuf::from(format!(r"shell:AppsFolder\{id}")))
-}
-
 fn hwnd(raw: isize) -> HWND {
     HWND(raw as *mut core::ffi::c_void)
-}
-
-/// Whether the taskbar would show a button for `hwnd`: visible, not cloaked (a Store app's
-/// window parked out of sight, another desktop's window), titled, not a tool window, unowned
-/// unless it asks for a button.
-fn is_button(hwnd: HWND) -> bool {
-    // SAFETY: plain queries on a window handle from EnumWindows.
-    unsafe {
-        if !IsWindowVisible(hwnd).as_bool() || GetWindowTextLengthW(hwnd) == 0 {
-            return false;
-        }
-        let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
-        let app = ex & WS_EX_APPWINDOW.0 as isize != 0;
-        if ex & WS_EX_TOOLWINDOW.0 as isize != 0 || (!app && ex & WS_EX_NOACTIVATE.0 as isize != 0)
-        {
-            return false;
-        }
-        if !app && GetWindow(hwnd, GW_OWNER).is_ok() {
-            return false;
-        }
-        let mut cloaked = 0u32;
-        let read = DwmGetWindowAttribute(
-            hwnd,
-            DWMWA_CLOAKED,
-            (&raw mut cloaked).cast(),
-            u32::try_from(size_of::<u32>()).unwrap_or(4),
-        );
-        if read.is_ok() && cloaked != 0 {
-            return false;
-        }
-        let mut class = [0u16; 64];
-        let len = usize::try_from(GetClassNameW(hwnd, &mut class)).unwrap_or(0);
-        let class = String::from_utf16_lossy(class.get(..len).unwrap_or_default());
-        !NOT_BUTTONS.contains(&class.as_str())
-    }
-}
-
-fn title(hwnd: HWND) -> String {
-    let mut buf = [0u16; 512];
-    // SAFETY: buf is writable for its length.
-    let len = unsafe { GetWindowTextW(hwnd, &mut buf) };
-    String::from_utf16_lossy(
-        buf.get(..usize::try_from(len).unwrap_or(0))
-            .unwrap_or_default(),
-    )
 }
 
 pub(crate) fn process_exe(pid: u32) -> Option<PathBuf> {
@@ -219,33 +80,6 @@ pub(crate) fn process_exe(pid: u32) -> Option<PathBuf> {
             buf.get(..len as usize).unwrap_or_default(),
         ))
     })
-}
-
-/// The window in front, whoever's it is.
-pub fn front_window() -> isize {
-    // SAFETY: a plain query.
-    unsafe { GetForegroundWindow() }.0 as isize
-}
-
-/// A taskbar button's click: the window comes to the front (restored if minimized), or, when it
-/// `was_front`, minimizes. The click itself brought SH to the front, so the caller has to tell.
-pub fn activate(raw: isize, was_front: bool) {
-    let hwnd = hwnd(raw);
-    allow_front();
-    // SAFETY: plain window calls on a handle, handed over without waiting for a program that
-    // hangs; a window gone makes them fail, ignored.
-    unsafe {
-        if IsIconic(hwnd).as_bool() {
-            // A program running as administrator takes no such call from SH; Windows switches.
-            if !ShowWindowAsync(hwnd, SW_RESTORE).as_bool() {
-                SwitchToThisWindow(hwnd, true);
-            }
-        } else if was_front {
-            let _ = ShowWindowAsync(hwnd, SW_MINIMIZE);
-            return;
-        }
-        let _ = SetForegroundWindow(hwnd);
-    }
 }
 
 /// The time and the date, as the taskbar's clock writes them (the user's formats).
@@ -299,6 +133,42 @@ pub fn open_panel(quick_settings: bool) {
             SW_SHOWNORMAL,
         )
     };
+}
+
+/// What Windows' own menu of This PC opens.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PcTool {
+    /// File Explorer itself, at This PC.
+    Explorer,
+    /// Computer Management ("Manage").
+    Manage,
+    /// The "Disconnect network drives" dialog.
+    Disconnect,
+    /// The "Add a network location" wizard.
+    AddLocation,
+    /// The page about this computer ("Properties").
+    Properties,
+}
+
+/// Opens one of This PC's tools. `false` when Windows can't.
+pub fn open_pc_tool(tool: PcTool) -> bool {
+    let (file, args) = match tool {
+        // A window at This PC is one SH never takes over (`takeover.rs`).
+        PcTool::Explorer => (w!("explorer.exe"), w!("shell:MyComputerFolder")),
+        PcTool::Manage => (w!("compmgmt.msc"), PCWSTR::null()),
+        PcTool::Disconnect => (
+            w!("rundll32.exe"),
+            w!("shell32.dll,SHHelpShortcuts_RunDLL Disconnect"),
+        ),
+        PcTool::AddLocation => (w!("rundll32.exe"), w!("shwebsvc.dll,AddNetPlaceRunDll")),
+        PcTool::Properties => (w!("control.exe"), w!("/name Microsoft.System")),
+    };
+    allow_front();
+    // SAFETY: plain shell call with static strings.
+    let done =
+        unsafe { ShellExecuteW(None, w!("open"), file, args, PCWSTR::null(), SW_SHOWNORMAL) };
+    // Above 32 is a success, by its documentation.
+    done.0 as usize > 32
 }
 
 /// The taskbars: the main one, and one per other screen.
