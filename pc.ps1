@@ -86,12 +86,13 @@ function Clean($before) { Get-Process mmc, rundll32, SystemSettings -ErrorAction
   $a = New-Object -ComObject Shell.Application; @($a.Windows()) | ForEach-Object { try { $_.Quit() } catch {} }; Start-Sleep 2; [T]::SetForegroundWindow($sh) | Out-Null; Start-Sleep 1 }
 $before = [T]::Visible()
 [T]::Go(106, 224); [T]::Click($true); Start-Sleep 2; Shot 'menu' 0 0 1024 768 70; [T]::Keys(0x1B); Start-Sleep 1
-$rows = @(,@(4, 'Disconnect', '#32770|Disconnect'))
+$rows = @(@(1, 'File Explorer', 'CabinetWClass'), @(2, 'Manage', 'Computer Management'), @(4, 'Disconnect', '#32770|Disconnect'), @(5, 'Add a network location', 'Add Network'), @(6, 'Properties', 'Settings'))
 foreach ($r in $rows) {
   [T]::Go(106, 224); [T]::Click($true); Start-Sleep 1
   for ($i = 0; $i -lt $r[0]; $i++) { [T]::Keys(0x28); Start-Sleep -Milliseconds 120 }
   [T]::Keys(0x0D); Start-Sleep 7
   $n = New-Windows $before; Check ($n -match $r[2]) "$($r[1]) -> $n"; Shot "row$($r[0])" 0 0 1024 768 35
+  if ($r[0] -eq 4) { [T]::Keys(0x1B); Start-Sleep 1 }
   Clean
 }
 [T]::Go(624, 98); [T]::Click($false); Start-Sleep 7; $n = New-Windows $before; Check ($n -match "CabinetWClass 'Windows'") "the button at a folder -> $n"; Shot 'button' 0 0 1024 768 50; Clean
