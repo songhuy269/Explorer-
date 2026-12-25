@@ -449,8 +449,8 @@ pub(crate) use super::port::sys::{
 };
 #[cfg(windows)]
 pub(crate) use super::windows::pipe::{
-    Listener, ask, listen, process_exe, quit_resident_of, replace_other_copy, resident_exists,
-    send, serve,
+    Listener, ask, listen, old_named_copy_runs, process_exe, quit_resident_of, replace_other_copy,
+    resident_exists, send, serve,
 };
 // The activation token a request to the resident Arke came with, given to GPUI before it is
 // handled so the window it opens may take the focus (Wayland; Windows passes foreground rights

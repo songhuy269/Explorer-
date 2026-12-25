@@ -122,6 +122,11 @@ mod menu_pin_looks;
 mod menu_rows;
 mod net_dialog;
 mod net_space;
+#[cfg_attr(
+    not(windows),
+    expect(dead_code, reason = "the names SH had are Windows' only")
+)]
+mod old_name;
 mod onboarding;
 mod op_center;
 mod op_news;
@@ -463,6 +468,18 @@ fn app_main(mut args: Args) {
         && platform::sys::replace_other_copy(&exe, Duration::from_secs(15))
     {
         log::info!("an older copy was resident; it quit and this one takes over");
+    }
+    // SH: a build from before its files went by its own name still runs (this one was started in
+    // the background): it keeps them, and this one isn't needed.
+    #[cfg(windows)]
+    if platform::sys::old_named_copy_runs() {
+        log::info!("a build by the old name still runs; leaving it");
+        crashlog::flush(Duration::from_millis(200));
+        return;
+    }
+    #[cfg(windows)]
+    if let Ok(exe) = std::env::current_exe() {
+        old_name::take_over(&exe);
     }
     // SH: listed among the browsers Windows can send links to (picked in Settings › Default
     // apps), with this copy's path.

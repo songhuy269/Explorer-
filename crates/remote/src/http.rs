@@ -350,7 +350,7 @@ impl WinHttp {
     /// Opens the session (no network access yet).
     pub fn new() -> RemoteResult<Self> {
         let session =
-            Session::open("Arke", None, 10_000).map_err(|e| RemoteError::Server(error_text(&e)))?;
+            Session::open("SH", None, 10_000).map_err(|e| RemoteError::Server(error_text(&e)))?;
         Ok(Self { session })
     }
 }

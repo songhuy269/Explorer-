@@ -1057,7 +1057,7 @@ fn moves_inside(tree: &ArchiveTree, mut moves: Vec<(String, String, Clash)>) -> 
             .collect();
     }
     let aside = |from: &str, n: usize| {
-        let mut name = format!("{from}.arke-{n}");
+        let mut name = format!("{from}.sh-{n}");
         while tree.find(&name).is_some() {
             name.push('_');
         }

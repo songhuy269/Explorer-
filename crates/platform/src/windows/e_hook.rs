@@ -476,11 +476,11 @@ impl Opened {
     fn describe(self) -> String {
         match self {
             Self::PressUnseen { above: true } => "the hook saw a Windows key released but not \
-                 pressed: that Win+E was typed into a program running above Arke's level, whose \
-                 keys Windows doesn't pass to Arke's hook"
+                 pressed: that Win+E was typed into a program running above SH's level, whose \
+                 keys Windows doesn't pass to SH's hook"
                 .to_owned(),
             Self::PressUnseen { above: false } => "the hook saw a Windows key released but not \
-                 pressed: a keyboard hook before Arke's kept the press, or Windows went past the \
+                 pressed: a keyboard hook before SH's kept the press, or Windows went past the \
                  hooks"
                 .to_owned(),
             Self::AfterTaken(ms) => format!(
@@ -491,13 +491,13 @@ impl Opened {
                 "after a Win+E the hook left to Windows (Shift, Ctrl or Alt held)".to_owned()
             }
             Self::NoE => "the hook saw a Windows key pressed but no E after it: a keyboard hook \
-                 before Arke's kept the E, or Windows went past the hooks"
+                 before SH's kept the E, or Windows went past the hooks"
                 .to_owned(),
             Self::NoKey { above: true } => "no Windows key reached the hook: a program running \
-                 above Arke's level was in front, and Windows doesn't pass its keys to Arke's hook"
+                 above SH's level was in front, and Windows doesn't pass its keys to SH's hook"
                 .to_owned(),
             Self::NoKey { above: false } => "no Windows key reached the hook: File Explorer was \
-                 opened another way (the taskbar, Start), or a keyboard hook before Arke's kept \
+                 opened another way (the taskbar, Start), or a keyboard hook before SH's kept \
                  the keys"
                 .to_owned(),
         }

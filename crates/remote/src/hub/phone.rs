@@ -250,7 +250,7 @@ impl Remotes {
         static NEXT: AtomicU64 = AtomicU64::new(0);
         loop {
             let n = NEXT.fetch_add(1, Ordering::Relaxed);
-            let name = format!("arke-move-{}-{n}.tmp", std::process::id());
+            let name = format!("sh-move-{}-{n}.tmp", std::process::id());
             if !self.on_device(device, &child_path(a, &name))?
                 && !self.on_device(device, &child_path(b, &name))?
             {

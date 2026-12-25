@@ -971,7 +971,7 @@ impl Temp {
         }
         let mut n = 0;
         loop {
-            let name = format!(".arke-{}-{n}.zip.partial", std::process::id());
+            let name = format!(".sh-{}-{n}.zip.partial", std::process::id());
             let path = old.path.with_file_name(name);
             match options.open(&path) {
                 Ok(file) => return Ok((Self(path), file)),

@@ -7,7 +7,7 @@
 //! they found the files gone.
 //!
 //! So dropped files under the temp folder are hard-linked into a folder of Arke's own,
-//! `%TEMP%\Arke drops\<n>`, before the drop returns: the same drive, so nothing is copied and
+//! `%TEMP%\SH drops\<n>`, before the drop returns: the same drive, so nothing is copied and
 //! it's instant whatever the size. The transfer then moves them from there, and the source can
 //! delete its own copies whenever it likes. Where links aren't possible (a drive without them),
 //! the file is copied instead. Files elsewhere are left as they are.
@@ -72,9 +72,9 @@ pub(crate) fn in_temp_folder<'a>(paths: impl IntoIterator<Item = &'a PathBuf>) -
     paths.into_iter().any(|p| is_within(p, &temp))
 }
 
-/// `%TEMP%\Arke drops`.
+/// `%TEMP%\SH drops`.
 fn drops_root(temp: &Path) -> PathBuf {
-    temp.join("Arke drops")
+    temp.join("SH drops")
 }
 
 /// Whether `path` is in a folder of [`new_drop_folder`]'s: what Arke wrote there itself, or holds
@@ -456,7 +456,7 @@ mod tests {
     fn temp_files_are_held_and_others_left() {
         let (base, _guard) = scratch("held");
         let temp = base.join("temp");
-        let root = temp.join("Arke drops");
+        let root = temp.join("SH drops");
         let extracted = temp.join("7zE1234");
         std::fs::create_dir_all(extracted.join("folder").join("deep")).unwrap();
         std::fs::write(extracted.join("a.txt"), b"alpha").unwrap();
@@ -508,7 +508,7 @@ mod tests {
         let mut writing = std::fs::File::create(folder.join("b.bin")).unwrap();
         writing.write_all(&[7; 1000]).unwrap();
 
-        let (held, any) = hold_in(vec![folder.clone()], &temp, &temp.join("Arke drops"));
+        let (held, any) = hold_in(vec![folder.clone()], &temp, &temp.join("SH drops"));
         assert!(any);
         let last = held[0].join("c.txt");
         let program = std::thread::spawn(move || {
@@ -546,7 +546,7 @@ mod tests {
         std::fs::create_dir_all(&temp).unwrap();
         let file = temp.join("big.iso");
         let _writing = std::fs::File::create(&file).unwrap();
-        let (held, _) = hold_in(vec![file], &temp, &temp.join("Arke drops"));
+        let (held, _) = hold_in(vec![file], &temp, &temp.join("SH drops"));
         let progress = Arc::new(OpProgress::default());
         let cancel = Arc::clone(&progress);
         let user = std::thread::spawn(move || {
@@ -591,7 +591,7 @@ mod tests {
     fn drops_from_elsewhere_are_untouched() {
         let (base, _guard) = scratch("elsewhere");
         let temp = base.join("temp");
-        let root = temp.join("Arke drops");
+        let root = temp.join("SH drops");
         let file = base.join("e.txt");
         std::fs::write(&file, b"x").unwrap();
         let (paths, any) = hold_in(vec![file.clone()], &temp, &root);

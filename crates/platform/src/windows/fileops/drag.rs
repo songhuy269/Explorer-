@@ -449,7 +449,7 @@ fn end_line(end: End, target: Option<&str>, effect: u32) -> String {
         End::ReleasedEarly => {
             "drag out: cancelled, the button was released before the hand-over was seen".to_owned()
         }
-        End::HandedBack => "drag out: back over Arke, its own drag goes on".to_owned(),
+        End::HandedBack => "drag out: back over SH, its own drag goes on".to_owned(),
         End::Again => "drag out: goes on with other data".to_owned(),
         End::Open => format!(
             "drag out: ended by Windows with no drop (capture lost or another program took the \

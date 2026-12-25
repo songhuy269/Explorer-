@@ -58,12 +58,19 @@ fn dev_pipe() -> Option<String> {
 /// A service or service control manager handle, closed on drop.
 struct Service(Owned<SC_HANDLE>);
 
-fn open_service(access: u32) -> Option<Service> {
+/// The service: SH's, else the one a build up to SH v40 installed (`true`).
+fn open_service(access: u32) -> Option<(Service, bool)> {
+    open_named(proto::SERVICE_NAME, access)
+        .map(|service| (service, false))
+        .or_else(|| Some((open_named(proto::OLD_SERVICE_NAME, access)?, true)))
+}
+
+fn open_named(name: &str, access: u32) -> Option<Service> {
     // SAFETY: asks for connect access only.
     let manager = unsafe { OpenSCManagerW(None, None, SC_MANAGER_CONNECT) }.ok()?;
     // SAFETY: OpenSCManagerW returned a new handle that only this function holds.
     let manager = unsafe { Owned::new(manager) };
-    let name = wide(proto::SERVICE_NAME);
+    let name = wide(name);
     // SAFETY: name is NUL-terminated and valid for the call; manager is a valid handle.
     let service = unsafe { OpenServiceW(*manager, PCWSTR(name.as_ptr()), access) }.ok()?;
     // SAFETY: OpenServiceW returned a new handle that only the returned Service holds.
@@ -79,6 +86,10 @@ pub fn installed() -> bool {
 /// `None` if it can't be read (missing file, no version). The copy is made at install and isn't
 /// replaced when Arke updates, so Arke compares this with its own version.
 pub fn installed_version() -> Option<String> {
+    // One by the old name counts as too old, so Settings › Search offers to replace it.
+    if matches!(open_service(SERVICE_QUERY_STATUS), Some((_, true))) {
+        return Some(String::from("0.0.0"));
+    }
     product_version(&crate::install::install_path()?)
 }
 
@@ -205,7 +216,13 @@ fn connect(custom: Option<&str>) -> Result<OwnedHandle, ConnectError> {
             open_service(SERVICE_QUERY_STATUS | SERVICE_START).ok_or(ConnectError::NotInstalled)?,
         ),
     };
-    let name = wide(custom.unwrap_or(proto::PIPE_NAME));
+    let (service, old) = service.map_or((None, false), |(service, old)| (Some(service), old));
+    let own = if old {
+        proto::OLD_PIPE_NAME
+    } else {
+        proto::PIPE_NAME
+    };
+    let name = wide(custom.unwrap_or(own));
     let started = Instant::now();
     let mut asked_to_start = false;
     // What it waited for, logged when it gives up (Arke then watches instead, #1389).
@@ -352,7 +369,7 @@ fn with_timeout<T: Send + 'static>(
 ) -> Option<T> {
     let (tx, rx) = flume::bounded(1);
     std::thread::Builder::new()
-        .name("arke-indexd-client".into())
+        .name("sh-indexd-client".into())
         .spawn(move || {
             let _ = tx.send(f());
         })
@@ -370,7 +387,7 @@ fn with_timeout_while<T: Send + 'static>(
 ) -> io::Result<Option<T>> {
     let (tx, rx) = flume::bounded(1);
     std::thread::Builder::new()
-        .name("arke-indexd-client".into())
+        .name("sh-indexd-client".into())
         .spawn(move || {
             let _ = tx.send(f());
         })?;
@@ -469,7 +486,7 @@ impl Journal for ServiceJournal {
             send(&pipe, &Request::List { root, background }).ok()?;
             Some(pipe)
         })?
-        .ok_or_else(|| io::Error::other("Arke index service unavailable"))?;
+        .ok_or_else(|| io::Error::other("SH index service unavailable"))?;
         // Receive on another thread so a stuck service times out here (falling back to a walk)
         // instead of stalling the index build.
         let pipe = Arc::new(pipe);
@@ -479,7 +496,7 @@ impl Journal for ServiceJournal {
         let _cancel = ListGuard(Arc::clone(&pipe));
         let (tx, rx) = flume::bounded::<io::Result<Reply>>(4);
         std::thread::Builder::new()
-            .name("arke-indexd-list".into())
+            .name("sh-indexd-list".into())
             .spawn(move || {
                 loop {
                     let reply = receive(&pipe);
@@ -549,14 +566,14 @@ impl Journal for ServiceJournal {
             send(&pipe, &Request::Follow { root, from }).ok()?;
             Some(pipe)
         })
-        .ok_or_else(|| io::Error::other("Arke index service unavailable"))?;
+        .ok_or_else(|| io::Error::other("SH index service unavailable"))?;
         let follow = Arc::new(Follow {
             pipe,
             stopped: AtomicBool::new(false),
         });
         let reader = Arc::clone(&follow);
         std::thread::Builder::new()
-            .name("arke-indexd-follow".into())
+            .name("sh-indexd-follow".into())
             .spawn(move || {
                 loop {
                     let reply = receive(&reader.pipe);

@@ -50,7 +50,7 @@ fn a_child_named_like_the_folder_survives() {
         fs::read_to_string(out.join("pack/deep.txt")).unwrap(),
         "deep"
     );
-    assert!(!out.join("pack.arke-flatten").exists());
+    assert!(!out.join("pack.sh-flatten").exists());
 }
 
 #[test]

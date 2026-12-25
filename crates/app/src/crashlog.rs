@@ -1,7 +1,7 @@
 //! Log file and crash records at `%LOCALAPPDATA%\Arke\arke.log`.
 //!
 //! Release builds have no console, so logs go to a file written by a background
-//! thread; once it exceeds 512 KB it becomes `arke.old.log` (replacing the one before) and a new
+//! thread; once it exceeds 512 KB it becomes `sh.old.log` (replacing the one before) and a new
 //! file starts, so a report still has what came just before. Panics are logged with the
 //! thread name. Hard crashes (usually an access violation in a third-party DLL)
 //! log the exception code, address and faulting module, then go on to Windows
@@ -93,6 +93,23 @@ fn origin(target: &str, file: Option<&str>, line: Option<u32>) -> String {
     line.map_or_else(|| short.clone(), |line| format!("{short}:{line}"))
 }
 
+/// `text` with SH for each "Arke" that is a word of its own.
+fn in_our_name(text: &str) -> String {
+    let part = |c: char| c.is_alphanumeric() || matches!(c, '\\' | '/' | '.' | '_' | '-');
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = rest.find("Arke") {
+        let (before, after) = (&rest[..at], &rest[at + 4..]);
+        out.push_str(before);
+        let inside = before.chars().next_back().is_some_and(part)
+            || after.chars().next().is_some_and(|c| part(c) && c != '.');
+        out.push_str(if inside { "Arke" } else { "SH" });
+        rest = after;
+    }
+    out.push_str(rest);
+    out
+}
+
 /// One log line in `env_logger`'s own layout (`[time LEVEL origin] message`), with [`origin`].
 fn format_line(
     time: impl std::fmt::Display,
@@ -102,7 +119,13 @@ fn format_line(
     line: Option<u32>,
     args: std::fmt::Arguments<'_>,
 ) -> String {
-    format!("[{time} {level:<5} {}] {args}", origin(target, file, line))
+    // The messages are the original program's own, which says its name in them; a path or a file
+    // name keeps it.
+    let mut text = args.to_string();
+    if text.contains("Arke") {
+        text = in_our_name(&text);
+    }
+    format!("[{time} {level:<5} {}] {text}", origin(target, file, line))
 }
 
 /// A log line's time: the PC's own clock with the offset from UTC written out
@@ -130,10 +153,10 @@ pub(crate) fn log_path() -> Option<&'static std::path::Path> {
     LOG_PATH.get().map(PathBuf::as_path)
 }
 
-/// The previous log file next to `log` (`arke.log` -> `arke.old.log`): what the log held before
+/// The previous log file next to `log` (`sh.log` -> `sh.old.log`): what the log held before
 /// it passed its size limit.
 fn previous_of(log: &Path) -> PathBuf {
-    log.with_file_name("arke.old.log")
+    log.with_file_name("sh.old.log")
 }
 
 /// The previous log file, or `None` when logging to the console. A report takes lines from it
@@ -406,6 +429,17 @@ mod tests {
 
     /// A flush answers only once every line before it is written, so a panic's line and what led
     /// up to it are in the file before the process ends (#363).
+    /// SH: the log speaks of SH, but a file keeps its name.
+    #[test]
+    fn log_lines_say_sh() {
+        assert_eq!(
+            super::in_our_name("Arke's level, too old for Arke."),
+            "SH's level, too old for SH."
+        );
+        let path = r"C:\Apps\Arke\arke.exe Arke/x";
+        assert_eq!(super::in_our_name(path), path);
+    }
+
     #[test]
     fn a_flush_waits_for_the_lines_before_it() {
         let (tx, rx) = flume::unbounded::<Message>();
@@ -547,7 +581,7 @@ mod tests {
             .stderr(std::process::Stdio::null())
             .status()
             .unwrap();
-        let text = std::fs::read_to_string(dir.join(crate::paths::APP_DIR).join("arke.log"))
+        let text = std::fs::read_to_string(dir.join(crate::paths::APP_DIR).join("sh.log"))
             .unwrap_or_default();
         assert!(!status.success(), "the child should end with the panic");
         assert!(
@@ -565,7 +599,7 @@ mod tests {
     #[test]
     fn a_log_past_its_limit_becomes_the_previous_log() {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("arke.log");
+        let path = dir.path().join("sh.log");
         let mut log = Rotating::open(&path, 100).unwrap();
         for i in 0..40 {
             // One write per line, like the writer thread's.
@@ -588,7 +622,7 @@ mod tests {
     #[test]
     fn a_log_past_its_limit_at_launch_is_kept_as_the_previous_log() {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("arke.log");
+        let path = dir.path().join("sh.log");
         std::fs::write(&path, "x".repeat(300)).unwrap();
         std::fs::write(previous_of(&path), "older").unwrap();
         let mut log = Rotating::open(&path, 100).unwrap();
@@ -604,7 +638,7 @@ mod tests {
     #[test]
     fn a_log_under_its_limit_is_appended_to() {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("arke.log");
+        let path = dir.path().join("sh.log");
         std::fs::write(&path, "kept\n").unwrap();
         let mut log = Rotating::open(&path, 100).unwrap();
         log.write_all(b"new\n").unwrap();

@@ -186,7 +186,7 @@ fn environment() -> String {
         "Windows"
     };
     format!(
-        "- Arke: {}\n- {label}: {}\n- Installed from: {}\n- Locale: {}\n",
+        "- SH: {}\n- {label}: {}\n- Installed from: {}\n- Locale: {}\n",
         build_info::describe(),
         system_version(),
         installed_from(crate::update::package_manager()),
@@ -197,7 +197,7 @@ fn environment() -> String {
 /// Where this copy came from, so a report about a package made elsewhere can be told apart: the
 /// package manager that owns it, or Arke's own download, which updates itself.
 fn installed_from(manager: Option<crate::update::PackageManager>) -> &'static str {
-    manager.map_or("Arke's download (updates itself)", |manager| manager.name())
+    manager.map_or("SH's download (updates itself)", |manager| manager.name())
 }
 
 /// The system's version for the report and the issue form's version field: Windows' build, or on
@@ -259,7 +259,7 @@ fn settings_summary(s: &Settings) -> String {
 /// Win+E now (read only). `with_registry` is false on the UI thread (the issue URL).
 fn shell_integration(s: &Settings, with_registry: bool) -> String {
     let mut out = format!(
-        "- open folders in Arke {}, Win+E too {}, single window {}\n",
+        "- open folders in SH {}, Win+E too {}, single window {}\n",
         s.open_folders_in_arke, s.win_e_opens_arke, s.single_window
     );
     if with_registry {
@@ -1005,7 +1005,7 @@ mod tests {
     fn a_report_names_where_arke_was_installed_from() {
         assert_eq!(installed_from(Some(PackageManager::Aur)), "AUR");
         assert_eq!(installed_from(Some(PackageManager::Apt)), "APT");
-        assert_eq!(installed_from(None), "Arke's download (updates itself)");
+        assert_eq!(installed_from(None), "SH's download (updates itself)");
     }
 
     #[test]

@@ -98,3 +98,5 @@ jobs:
       - run: cargo test --locked -p arke-core --lib sevenzip_cli
       - run: cargo test --locked -p arke-formats models
       - run: cargo test --locked -p arke-platform --lib -- brave_dock exe_build
+      - run: cargo test --locked -p arke-indexd -p arke-remote --lib -- install creds proto client
+      - run: cargo test --locked -p arke-core --lib -- folder_handler scrub

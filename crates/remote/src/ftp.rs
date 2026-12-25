@@ -363,7 +363,7 @@ pub(crate) fn temp_path(path: &str) -> String {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let parent = path.rsplit_once('/').map_or("", |(parent, _)| parent);
     let n = NEXT.fetch_add(1, Ordering::Relaxed);
-    format!("{parent}/.arke-{}-{n}.part", std::process::id())
+    format!("{parent}/.sh-{}-{n}.part", std::process::id())
 }
 
 fn is_timeout(err: &io::Error) -> bool {
@@ -1848,11 +1848,11 @@ mod tests {
         }
         let temp = temp_path("/dir/a.txt");
         assert!(
-            temp.starts_with("/dir/.arke-") && temp.strip_suffix(".part").is_some(),
+            temp.starts_with("/dir/.sh-") && temp.strip_suffix(".part").is_some(),
             "{temp}"
         );
         assert_ne!(temp, temp_path("/dir/a.txt"));
-        assert!(temp_path("/a.txt").starts_with("/.arke-"));
+        assert!(temp_path("/a.txt").starts_with("/.sh-"));
     }
 
     #[test]

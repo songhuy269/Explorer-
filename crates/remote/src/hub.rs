@@ -644,7 +644,7 @@ impl Remotes {
             Ok(out) => (out, None),
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && !dest.is_dir() => {
                 let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                let part = dest.with_file_name(format!("arke-new-{}-{n}.tmp", std::process::id()));
+                let part = dest.with_file_name(format!("sh-new-{}-{n}.tmp", std::process::id()));
                 (new(&part)?, Some(part))
             }
             Err(e) => return Err(e.into()),
@@ -795,7 +795,7 @@ impl Remotes {
             mark_used(&local);
             return Ok(local);
         }
-        let part = local.with_extension("arke-part");
+        let part = local.with_extension("sh-part");
         self.download_file(url, &part, &NoProgress)?;
         if let Some(time) = entry.modified
             && let Ok(file) = std::fs::File::options().write(true).open(&part)

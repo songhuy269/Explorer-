@@ -509,7 +509,7 @@ pub fn raw_command_line() -> String {
 }
 
 /// The class of Arke's normal windows (`third_party/gpui-pre-windows`).
-const WINDOW_CLASS: &str = "ArkeWindow";
+const WINDOW_CLASS: &str = "SHWindow";
 
 /// This process's `ArkeWindow`s (their HWNDs), front to back.
 pub fn windows_front_to_back() -> Vec<isize> {

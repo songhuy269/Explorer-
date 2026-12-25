@@ -1,7 +1,7 @@
 //! Installs and removes the service. Needs admin; Arke launches it through a UAC prompt.
 //!
 //! Safeguards:
-//! - The binary is copied to `%ProgramFiles%\Arke` (admin-writable only) and the service points
+//! - The binary is copied to `%ProgramFiles%\SH` (admin-writable only) and the service points
 //!   at that copy. A SYSTEM service running from a user-writable path could be swapped out for
 //!   privilege escalation.
 //! - Demand start only (not at boot); it exits on its own when idle.
@@ -13,7 +13,7 @@ use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use crate::proto::SERVICE_NAME;
+use crate::proto::{OLD_SERVICE_NAME, SERVICE_NAME};
 use crate::sec::{SecurityDescriptor, is_plain_sid};
 use arke_core::wide;
 use windows::Win32::Foundation::{ERROR_SERVICE_DOES_NOT_EXIST, ERROR_SERVICE_NOT_ACTIVE, HANDLE};
@@ -33,10 +33,10 @@ use windows::Win32::System::Threading::{OpenProcess, PROCESS_SYNCHRONIZE, WaitFo
 use windows::Win32::UI::Shell::{FOLDERID_ProgramFiles, KNOWN_FOLDER_FLAG, SHGetKnownFolderPath};
 use windows::core::{Owned, PCWSTR, PWSTR};
 
-const DISPLAY_NAME: &str = "Arke Index";
-const DESCRIPTION: &str = "Lets Arke see file changes on NTFS drives instantly, including \
-    changes made while Arke was closed (reads the change journal; never reads file contents). \
-    Installed only when you choose it in Arke; remove it there.";
+const DISPLAY_NAME: &str = "SH Index";
+const DESCRIPTION: &str = "Lets SH see file changes on NTFS drives instantly, including \
+    changes made while SH was closed (reads the change journal; never reads file contents). \
+    Installed only when you choose it in SH; remove it there.";
 
 /// A service or service control manager handle, closed when dropped.
 struct Handle(Owned<SC_HANDLE>);
@@ -180,7 +180,7 @@ pub(crate) enum InstallError {
     },
 }
 
-/// `%ProgramFiles%\Arke\arke-indexd.exe`. The location comes from the system, not environment
+/// `%ProgramFiles%\SH\sh-indexd.exe`. The location comes from the system, not environment
 /// variables: users can change those and point a SYSTEM service at their own folder.
 pub(crate) fn install_path() -> Option<PathBuf> {
     // SAFETY: the string is allocated by the system and freed with CoTaskMemFree below.
@@ -190,7 +190,23 @@ pub(crate) fn install_path() -> Option<PathBuf> {
     let dir = unsafe { raw.to_string() }.ok();
     // SAFETY: raw was allocated by SHGetKnownFolderPath.
     unsafe { CoTaskMemFree(Some(raw.0.cast())) };
-    Some(PathBuf::from(dir?).join("Arke").join("arke-indexd.exe"))
+    Some(PathBuf::from(dir?).join("SH").join("sh-indexd.exe"))
+}
+
+/// Where the builds up to SH v40 put it.
+fn old_install_path() -> Option<PathBuf> {
+    let programs = install_path()?.parent()?.parent()?.to_path_buf();
+    Some(programs.join("Arke").join("arke-indexd.exe"))
+}
+
+/// Removes the service of the builds up to SH v40, if there is one.
+fn remove_old(manager: &Handle) -> Result<(), InstallError> {
+    if let Some(service) = open(manager, OLD_SERVICE_NAME)? {
+        stop(&service)?;
+        // SAFETY: service has DELETE access (SERVICE_ALL_ACCESS).
+        unsafe { DeleteService(*service.0) }.map_err(|source| InstallError::Delete { source })?;
+    }
+    old_install_path().map_or(Ok(()), |old| remove_program(&old))
 }
 
 fn manager(access: u32) -> Result<Handle, InstallError> {
@@ -201,8 +217,8 @@ fn manager(access: u32) -> Result<Handle, InstallError> {
     Ok(unsafe { Handle::new(manager) })
 }
 
-fn open(manager: &Handle) -> Result<Option<Handle>, InstallError> {
-    let name = wide(SERVICE_NAME);
+fn open(manager: &Handle, name: &str) -> Result<Option<Handle>, InstallError> {
+    let name = wide(name);
     // SAFETY: name is NUL-terminated and valid for the call.
     match unsafe { OpenServiceW(*manager.0, PCWSTR(name.as_ptr()), SERVICE_ALL_ACCESS) } {
         Ok(h) => {
@@ -374,8 +390,16 @@ pub(crate) fn install(user: &str) -> Result<(), InstallError> {
     }
     let target = install_path().ok_or(InstallError::NoProgramFiles)?;
     let manager = manager(SC_MANAGER_CONNECT | SC_MANAGER_CREATE_SERVICE)?;
-    let existing = open(&manager)?;
+    let existing = open(&manager, SERVICE_NAME)?;
     let mut allowed = existing.as_ref().map_or_default(allowed_users);
+    // Whoever was allowed by the old name still is.
+    if let Some(old) = open(&manager, OLD_SERVICE_NAME)? {
+        for sid in allowed_users(&old) {
+            if !allowed.contains(&sid) {
+                allowed.push(sid);
+            }
+        }
+    }
     if !allowed.iter().any(|s| s == user) {
         allowed.push(user.to_string());
     }
@@ -455,7 +479,8 @@ pub(crate) fn install(user: &str) -> Result<(), InstallError> {
         }
     };
 
-    harden(&service, &allowed)
+    harden(&service, &allowed)?;
+    remove_old(&manager)
 }
 
 /// Description, privileges and ACL: the service gets only what it needs.
@@ -502,32 +527,38 @@ fn harden(service: &Handle, allowed: &[String]) -> Result<(), InstallError> {
 
 pub(crate) fn uninstall() -> Result<(), InstallError> {
     let manager = manager(SC_MANAGER_CONNECT)?;
-    if let Some(service) = open(&manager)? {
+    if let Some(service) = open(&manager, SERVICE_NAME)? {
         stop(&service)?;
         // SAFETY: service has DELETE access (SERVICE_ALL_ACCESS).
         unsafe { DeleteService(*service.0) }.map_err(|source| InstallError::Delete { source })?;
     }
     if let Some(target) = install_path() {
-        let me = std::env::current_exe()
-            .ok()
-            .and_then(|p| p.canonicalize().ok());
-        let running_from_target = me.is_some_and(|me| target.canonicalize().ok() == Some(me));
-        if target.exists() && !running_from_target {
-            match retry_in_use(|| std::fs::remove_file(&target)) {
-                Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
-                    return Err(InstallError::RemoveBinary {
-                        path: target,
-                        source: e,
-                    });
-                }
-                _ => {}
+        remove_program(&target)?;
+    }
+    remove_old(&manager)
+}
+
+/// Deletes the service's program at `target`, its log, and its folder once that is empty.
+fn remove_program(target: &Path) -> Result<(), InstallError> {
+    let me = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.canonicalize().ok());
+    let running_from_target = me.is_some_and(|me| target.canonicalize().ok() == Some(me));
+    if target.exists() && !running_from_target {
+        match retry_in_use(|| std::fs::remove_file(target)) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                return Err(InstallError::RemoveBinary {
+                    path: target.to_path_buf(),
+                    source: e,
+                });
             }
+            _ => {}
         }
-        // Remove the folder only if empty (the user may have put things there).
-        if let Some(dir) = target.parent() {
-            let _ = std::fs::remove_file(dir.join("indexd.log"));
-            let _ = std::fs::remove_dir(dir);
-        }
+    }
+    // Remove the folder only if empty (the user may have put things there).
+    if let Some(dir) = target.parent() {
+        let _ = std::fs::remove_file(dir.join("indexd.log"));
+        let _ = std::fs::remove_dir(dir);
     }
     Ok(())
 }
@@ -599,7 +630,7 @@ mod tests {
     #[test]
     fn installs_under_program_files() {
         let p = install_path().unwrap();
-        assert!(p.ends_with(r"Arke\arke-indexd.exe"));
+        assert!(p.ends_with(r"SH\sh-indexd.exe"));
         assert!(p.starts_with(std::env::var("ProgramFiles").unwrap()));
     }
 }

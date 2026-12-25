@@ -64,7 +64,7 @@ use crate::shell::{FileOp, Shell, ShellError};
 /// List files older than this are left over from earlier hand-offs and removed.
 const LIST_MAX_AGE: std::time::Duration = std::time::Duration::from_hours(24);
 /// Arke's list files in the temp folder: its own, and those of the TeraCopy hand-off before 0.10.
-const LIST_PREFIXES: [&str; 2] = ["arke-list-", "arke-teracopy-"];
+const LIST_PREFIXES: [&str; 2] = ["sh-list-", "sh-teracopy-"];
 
 /// What a command is for, which decides the placeholders it may use.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -668,8 +668,8 @@ fn is_list_name(name: &OsStr) -> bool {
             .is_some_and(|e| e.eq_ignore_ascii_case("txt"))
 }
 
-/// Removes Arke's own list files that are a day old (only `arke-list-*.txt` and the older
-/// `arke-teracopy-*.txt`).
+/// Removes Arke's own list files that are a day old (only `sh-list-*.txt` and the older
+/// `sh-teracopy-*.txt`).
 fn remove_old_lists(dir: &Path) {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
@@ -913,9 +913,9 @@ mod tests {
             String::from_utf8(bytes[3..].to_vec()).unwrap(),
             "C:\\相片\\a.jpg\r\nD:\\b\r\n"
         );
-        assert!(is_list_name(OsStr::new("arke-list-12-0.txt")));
-        assert!(is_list_name(OsStr::new("arke-teracopy-12-0.TXT")));
-        assert!(!is_list_name(OsStr::new("arke-list-12-0.log")));
+        assert!(is_list_name(OsStr::new("sh-list-12-0.txt")));
+        assert!(is_list_name(OsStr::new("sh-teracopy-12-0.TXT")));
+        assert!(!is_list_name(OsStr::new("sh-list-12-0.log")));
         assert!(!is_list_name(OsStr::new("notes.txt")));
     }
 

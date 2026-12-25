@@ -26,9 +26,11 @@ pub const RUN_AS: &str = "Interactive User";
 /// installer's).
 pub const MARK_VALUE: &str = "RegisteredBy";
 /// [`MARK_VALUE`]'s text.
-pub const MARK: &str = "Open folders in Arke";
+pub const MARK: &str = "Open folders in SH";
+/// What the builds up to SH v40 wrote there.
+const OLD_MARK: &str = "Open folders in Arke";
 /// The class's name, as the installer writes it.
-const NAME: &str = "Arke";
+const NAME: &str = "SH";
 
 /// `Software\Classes\CLSID\{class}`.
 fn class_key() -> String {
@@ -109,7 +111,7 @@ impl Machine {
 pub fn read(reg: &dyn Registry, exe: &Path, exists: &dyn Fn(&Path) -> bool) -> Machine {
     let text = |key: &str, name: &str| reg.read(key, name).ok().flatten().and_then(|v| v.as_sz());
     let class = class_key();
-    let ours = text(&class, MARK_VALUE).is_some_and(|mark| mark == MARK);
+    let ours = text(&class, MARK_VALUE).is_some_and(|mark| mark == MARK || mark == OLD_MARK);
     let Some(server) = text(&server_key(), "") else {
         return Machine::Missing { ours };
     };
@@ -245,7 +247,7 @@ mod tests {
 
     /// What `installer/arke.iss` writes for an all-users install at `exe`.
     fn installer(reg: &MemoryRegistry, exe: &str) {
-        reg.put(CLASS, "", "Arke");
+        reg.put(CLASS, "", "SH");
         reg.put(CLASS, "AppID", ARKE_CLSID);
         reg.put(SERVER, "", &format!("\"{exe}\""));
         reg.put(APP_ID, "RunAs", RUN_AS);
