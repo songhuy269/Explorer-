@@ -43,6 +43,7 @@ $svc = Get-Service SHIndex; Check ($svc.Status -eq 'Running') "SH uses SHIndex (
 Get-Process sh-indexd, arke* -ErrorAction SilentlyContinue | ForEach-Object { "   process $($_.Name) $($_.Path)" }
 Check (-not (Test-Path $env:APPDATA\Arke) -and -not (Test-Path $env:LOCALAPPDATA\Arke)) 'no folder by the old name comes back'
 Check (-not (Select-String "$env:LOCALAPPDATA\SH\sh.log" -Pattern 'ServicePlaceholder|panic|\[crash\]| ERROR ')) 'nothing wrong in the log'
+Select-String "$env:LOCALAPPDATA\SH\sh.log" -Pattern 'panic|\[crash\]| ERROR ' -Context 2, 3 | Select-Object -First 5 | ForEach-Object { "$_" }
 "--- what Windows still knows by the old name"
 Add-Type @'
 using System; using System.Text; using System.Runtime.InteropServices; using System.Collections.Generic;
@@ -51,6 +52,4 @@ public static string All() { var l = new List<string>(); E f = (h, p) => { var s
 '@
 "   window classes: $([C]::All())"
 "   pipes: $(([IO.Directory]::GetFiles('\\.\pipe\') | Where-Object { $_ -match 'arke|\\sh[.-]' }) -join ', ')"
-foreach ($k in 'HKCU\Software', 'HKLM\Software\Classes', 'HKLM\SYSTEM\CurrentControlSet\Services', 'HKLM\Software\Microsoft\Windows\CurrentVersion') { reg query $k /s /f Arke 2>$null | Where-Object { $_ -match 'arke' } | Select-Object -First 12 | ForEach-Object { "   $_" } }
-Get-ChildItem $env:USERPROFILE, $env:ProgramData, $env:ProgramFiles -Recurse -Force -Filter '*arke*' -ErrorAction SilentlyContinue | Where-Object { $_.FullName -notmatch 'market|Marke|\\a\\|actions-runner' } | Select-Object -First 15 | ForEach-Object { "   $($_.FullName)" }
 "failed: $script:bad"
