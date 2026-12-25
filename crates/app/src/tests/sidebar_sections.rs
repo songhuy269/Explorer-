@@ -739,7 +739,9 @@ fn sections_hide_from_their_heading_and_come_back(cx: &mut TestAppContext) {
     let at = bounds(cx, "this-pc-header").center();
     right_click(cx, at);
     let hide = hide_label("sidebar.this_pc");
-    assert_eq!(menu(&ws, cx), Some(heading_menu(&hide, true, true)));
+    // SH: after the rows Windows has for This PC (`sections.rs` tests them).
+    let rows = menu(&ws, cx).expect("a menu");
+    assert!(rows.ends_with(&heading_menu(&hide, true, true)), "{rows:?}");
     pick(&ws, cx, &hide);
     assert_eq!(current(cx).hidden_sections, vec![SidebarSection::ThisPc]);
     assert!(

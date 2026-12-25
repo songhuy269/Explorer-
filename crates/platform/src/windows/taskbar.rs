@@ -150,16 +150,19 @@ pub enum PcTool {
     Properties,
 }
 
-/// Opens one of This PC's tools. `false` when Windows can't.
+/// Opens one of This PC's tools; for a dialog of Windows', until it is closed. `false` when
+/// Windows can't.
 pub fn open_pc_tool(tool: PcTool) -> bool {
     let (file, args) = match tool {
         // A window at This PC is one SH never takes over (`takeover.rs`).
         PcTool::Explorer => (w!("explorer.exe"), w!("shell:MyComputerFolder")),
         PcTool::Manage => (w!("compmgmt.msc"), PCWSTR::null()),
-        PcTool::Disconnect => (
-            w!("rundll32.exe"),
-            w!("shell32.dll,SHHelpShortcuts_RunDLL Disconnect"),
-        ),
+        // Windows' own call: the shell's command for it (`SHHelpShortcuts_RunDLL Disconnect`)
+        // shows nothing.
+        PcTool::Disconnect => {
+            allow_front();
+            return super::net::drive_dialog(None, false).is_ok();
+        }
         PcTool::AddLocation => (w!("rundll32.exe"), w!("shwebsvc.dll,AddNetPlaceRunDll")),
         PcTool::Properties => (w!("control.exe"), w!("/name Microsoft.System")),
     };
