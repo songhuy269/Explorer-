@@ -184,7 +184,7 @@ fn make_window() -> Option<HWND> {
     let class = WNDCLASSW {
         lpfnWndProc: Some(window_proc),
         hInstance: module.into(),
-        lpszClassName: w!("ArkeTray"),
+        lpszClassName: w!("SHTray"),
         ..Default::default()
     };
     // Its result is ignored: registering again (the icon shown a second time) fails harmlessly,
@@ -199,7 +199,7 @@ fn make_window() -> Option<HWND> {
     let created = unsafe {
         CreateWindowExW(
             WINDOW_EX_STYLE(0),
-            w!("ArkeTray"),
+            w!("SHTray"),
             w!("SH"),
             WINDOW_STYLE(0),
             0,

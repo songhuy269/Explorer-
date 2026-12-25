@@ -962,7 +962,7 @@ impl Host for RealHost {
                 return false;
             };
             // Program Files (an all-users install) can't be written without approval.
-            let probe = dir.join(format!(".arke-update-{}", std::process::id()));
+            let probe = dir.join(format!(".sh-update-{}", std::process::id()));
             let writable = std::fs::OpenOptions::new()
                 .write(true)
                 .create_new(true)

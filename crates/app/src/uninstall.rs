@@ -286,7 +286,7 @@ pub(crate) fn plan(m: &Machine, keep_settings: bool) -> Vec<Step> {
     if let Some(other) = m.others.first() {
         return plan_with_other_copy(m, other);
     }
-    let arke = |base: &PathBuf| base.join("Arke");
+    let arke = |base: &PathBuf| base.join(crate::paths::APP_DIR);
     let mut steps = vec![Step::QuitArke];
     if m.service {
         steps.push(Step::RemoveService);
@@ -343,7 +343,7 @@ fn plan_with_other_copy(m: &Machine, other: &Path) -> Vec<Step> {
             settings: m
                 .appdata
                 .as_ref()
-                .map(|a| a.join("Arke").join("settings.json")),
+                .map(|a| a.join(crate::paths::APP_DIR).join("settings.json")),
         });
     }
     if let Some(appdata) = &m.appdata {
@@ -384,7 +384,7 @@ pub(crate) fn check_folder(folder: &Path) -> Result<(), Refused> {
     let named_arke = folder
         .file_name()
         .and_then(|n| n.to_str())
-        .is_some_and(|n| n.eq_ignore_ascii_case("Arke"));
+        .is_some_and(|n| n.eq_ignore_ascii_case(crate::paths::APP_DIR));
     let base = folder.parent().ok_or_else(refuse)?;
     let base_is_root = base.parent().is_none();
     let base_holds_profiles = base
@@ -719,7 +719,7 @@ pub(crate) fn run_cli(args: &[String]) -> std::process::ExitCode {
     }
     // Asks the service manager only; nothing is changed.
     let Some(machine) = Machine::detect(arke_indexd::client::installed()) else {
-        console::stderr("arke: cannot find its own exe\n");
+        console::stderr("SH: cannot find its own exe\n");
         return std::process::ExitCode::FAILURE;
     };
     let steps = plan(&machine, options.keep_settings);
@@ -868,19 +868,19 @@ mod tests {
                 Step::DeleteShortcut(
                     Shortcut::StartMenu,
                     PathBuf::from(
-                        r"C:\Users\me\AppData\Roaming\Microsoft\Windows\Start Menu\Programs\Arke.lnk"
+                        r"C:\Users\me\AppData\Roaming\Microsoft\Windows\Start Menu\Programs\SH.lnk"
                     )
                 ),
                 Step::DeleteShortcut(
                     Shortcut::Startup,
                     PathBuf::from(
-                        r"C:\Users\me\AppData\Roaming\Microsoft\Windows\Start Menu\Programs\Startup\Arke.lnk"
+                        r"C:\Users\me\AppData\Roaming\Microsoft\Windows\Start Menu\Programs\Startup\SH.lnk"
                     )
                 ),
                 Step::ForgetPasswords,
                 Step::ClearJumpList,
-                Step::DeleteData(PathBuf::from(r"C:\Users\me\AppData\Local\Arke")),
-                Step::DeleteSettings(PathBuf::from(r"C:\Users\me\AppData\Roaming\Arke")),
+                Step::DeleteData(PathBuf::from(r"C:\Users\me\AppData\Local\SH")),
+                Step::DeleteSettings(PathBuf::from(r"C:\Users\me\AppData\Roaming\SH")),
                 Step::DeleteExe(PathBuf::from(r"C:\Users\me\AppData\Tools\arke.exe")),
             ]
         );
@@ -904,19 +904,19 @@ mod tests {
                     Step::KeepShared(other.clone()),
                     Step::RestoreFolderHandler {
                         settings: Some(PathBuf::from(
-                            r"C:\Users\me\AppData\Roaming\Arke\settings.json"
+                            r"C:\Users\me\AppData\Roaming\SH\settings.json"
                         )),
                     },
                     Step::DeleteShortcut(
                         Shortcut::StartMenu,
                         PathBuf::from(
-                            r"C:\Users\me\AppData\Roaming\Microsoft\Windows\Start Menu\Programs\Arke.lnk"
+                            r"C:\Users\me\AppData\Roaming\Microsoft\Windows\Start Menu\Programs\SH.lnk"
                         )
                     ),
                     Step::DeleteShortcut(
                         Shortcut::Startup,
                         PathBuf::from(
-                            r"C:\Users\me\AppData\Roaming\Microsoft\Windows\Start Menu\Programs\Startup\Arke.lnk"
+                            r"C:\Users\me\AppData\Roaming\Microsoft\Windows\Start Menu\Programs\Startup\SH.lnk"
                         )
                     ),
                     Step::DeleteExe(PathBuf::from(r"C:\Users\me\AppData\Tools\arke.exe")),
@@ -1007,11 +1007,11 @@ mod tests {
         );
         assert!(steps.contains(&Step::RestoreFolderHandler {
             settings: Some(PathBuf::from(
-                r"C:\Users\me\AppData\Roaming\Arke\settings.json"
+                r"C:\Users\me\AppData\Roaming\SH\settings.json"
             ))
         }));
         assert!(steps.contains(&Step::KeepSettings(PathBuf::from(
-            r"C:\Users\me\AppData\Roaming\Arke"
+            r"C:\Users\me\AppData\Roaming\SH"
         ))));
         assert!(
             !steps.iter().any(|s| matches!(s, Step::DeleteSettings(_))),
@@ -1051,23 +1051,23 @@ mod tests {
                 .any(|s| matches!(s, Step::DeleteShortcut(..) | Step::DeleteSettings(_)))
         );
         assert!(steps.contains(&Step::DeleteData(PathBuf::from(
-            r"C:\Temp\arke-test\Local\Arke"
+            r"C:\Temp\arke-test\Local\SH"
         ))));
     }
 
     #[test]
     fn refuses_folders_that_are_not_arkes_own() {
-        assert!(check_folder(Path::new(r"C:\Users\me\AppData\Roaming\Arke")).is_ok());
+        assert!(check_folder(Path::new(r"C:\Users\me\AppData\Roaming\SH")).is_ok());
         assert!(check_folder(Path::new(r"C:\Users\me\AppData\Local\arke")).is_ok());
         for bad in [
             r"C:\Arke",
             r"C:\",
             r"C:\Users\me\AppData\Roaming",
-            r"C:\Users\Arke",
-            r"Arke",
-            r"AppData\Arke",
-            r"C:\Users\me\AppData\Roaming\Arke\..",
-            r"C:\Users\me\AppData\Roaming\Arkey",
+            r"C:\Users\SH",
+            r"SH",
+            r"AppData\SH",
+            r"C:\Users\me\AppData\Roaming\SH\..",
+            r"C:\Users\me\AppData\Roaming\SHy",
         ] {
             assert!(check_folder(Path::new(bad)).is_err(), "{bad}");
         }
@@ -1078,7 +1078,7 @@ mod tests {
         let tmp_dir = tempfile::tempdir().unwrap();
         let root = tmp_dir.path().to_path_buf();
         let roaming = root.join("Roaming");
-        let arke = roaming.join("Arke");
+        let arke = roaming.join("SH");
         std::fs::create_dir_all(arke.join("sub")).unwrap();
         std::fs::write(arke.join("settings.json"), b"{}").unwrap();
         std::fs::write(arke.join("sub").join("x.json"), b"{}").unwrap();
@@ -1134,7 +1134,7 @@ mod tests {
     /// as planned, and nothing else changes.
     #[test]
     fn the_settings_stay_when_folders_were_not_handed_back() {
-        let settings = PathBuf::from(r"C:\Users\me\AppData\Roaming\Arke");
+        let settings = PathBuf::from(r"C:\Users\me\AppData\Roaming\SH");
         assert_eq!(
             after_restore(Step::DeleteSettings(settings.clone()), true),
             Step::KeepForRetry(settings.clone())
@@ -1143,12 +1143,12 @@ mod tests {
             after_restore(Step::DeleteSettings(settings.clone()), false),
             Step::DeleteSettings(settings.clone())
         );
-        let data = PathBuf::from(r"C:\Users\me\AppData\Local\Arke");
+        let data = PathBuf::from(r"C:\Users\me\AppData\Local\SH");
         assert_eq!(
             after_restore(Step::DeleteData(data.clone()), true),
             Step::DeleteData(data)
         );
-        assert!(label(&Step::KeepForRetry(settings.clone())).contains(r"Roaming\Arke"));
+        assert!(label(&Step::KeepForRetry(settings.clone())).contains(r"Roaming\SH"));
         assert!(matches!(
             run_step(&Step::KeepForRetry(settings), Path::new(r"C:\x\arke.exe")),
             Outcome::Skipped(_)

@@ -3,6 +3,8 @@
 //! ([`desktop`]) and SH as the program web links open with ([`links`]). Only Windows has them;
 //! elsewhere the same names find nothing and do nothing.
 
+#[cfg(windows)]
+pub(crate) use imp::shortcuts;
 pub(crate) use imp::{desktop, dock, links, sh_build_of};
 
 /// SH is crashing: what it holds of the desktop goes back before it is gone, the programs docked in
@@ -15,6 +17,12 @@ pub(crate) fn rescue() {
 #[cfg(windows)]
 mod imp {
     pub(crate) use arke_platform::windows::exe_build::of as sh_build_of;
+
+    pub(crate) mod shortcuts {
+        pub(crate) use crate::platform::windows::{
+            autostart_shortcut, read_shortcut, start_menu_shortcut,
+        };
+    }
 
     pub(crate) mod dock {
         pub(crate) use arke_platform::windows::brave_dock::{

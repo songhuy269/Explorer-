@@ -438,7 +438,7 @@ fn no_upload_leftovers(dir: &Path) -> bool {
         let left = std::fs::read_dir(dir)
             .unwrap()
             .flatten()
-            .any(|item| item.file_name().to_string_lossy().contains(".arke-"));
+            .any(|item| item.file_name().to_string_lossy().contains(".sh-"));
         if !left {
             return true;
         }
@@ -523,7 +523,7 @@ fn browses_and_changes_an_ftp_server_in_every_listing_layout() {
         )
         .unwrap();
         let commands = server.commands();
-        assert!(commands.iter().any(|c| c.starts_with("STOR /docs/.arke-")));
+        assert!(commands.iter().any(|c| c.starts_with("STOR /docs/.sh-")));
         assert!(commands.iter().any(|c| c == "RNTO /docs/up.bin"));
         assert!(!commands.iter().any(|c| c == "STOR /docs/up.bin"));
         let mut data: &[u8] = b"second";

@@ -189,7 +189,7 @@ mod com {
             Ok(VARIANT_TRUE)
         }
         fn Type(&self) -> Res<BSTR> {
-            Ok(BSTR::from("Arke"))
+            Ok(BSTR::from("SH"))
         }
         fn Left(&self) -> Res<i32> {
             Ok(0)
@@ -240,7 +240,7 @@ mod com {
             Err(E_NOTIMPL.into())
         }
         fn Name(&self) -> Res<BSTR> {
-            Ok(BSTR::from("Arke"))
+            Ok(BSTR::from("SH"))
         }
         fn HWND(&self) -> Res<SHANDLE_PTR> {
             Ok(SHANDLE_PTR(self.hwnd.0 as isize))
@@ -648,7 +648,7 @@ fn register(
     location: &Pidl,
     shared: &Arc<Shared>,
 ) -> windows::core::Result<Registration> {
-    let class = windows::core::w!("ArkeShellWindow");
+    let class = windows::core::w!("SHShellWindow");
     // SAFETY: the module handle of this executable; not freed.
     let instance = unsafe { GetModuleHandleW(None) }?;
     let wc = WNDCLASSW {
@@ -666,7 +666,7 @@ fn register(
         CreateWindowExW(
             WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WINDOW_EX_STYLE(0),
             class,
-            windows::core::w!("Arke"),
+            windows::core::w!("SH"),
             WINDOW_STYLE(0),
             0,
             0,

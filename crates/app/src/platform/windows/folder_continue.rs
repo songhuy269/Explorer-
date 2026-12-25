@@ -120,7 +120,7 @@ pub(crate) fn grant(folder: &Path) -> Result<AccessGrant, ShellError> {
     use windows::Win32::Foundation::ERROR_CANCELLED;
     let Some(sid) = super::elevation::user_sid() else {
         return Err(ShellError::Io(std::io::Error::other(
-            "the account Arke runs as can't be read",
+            "the account SH runs as can't be read",
         )));
     };
     let exe = std::env::current_exe()?;

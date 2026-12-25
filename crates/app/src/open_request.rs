@@ -154,7 +154,7 @@ fn act_on(cx: &mut App, target: &Target) -> bool {
 pub(crate) fn stopped_text(target: &str) -> String {
     format!(
         "{target} came back more than {REPEAT_LIMIT} times within {} s: left alone from now on, \
-         as Arke and the shell would only hand it back and forth",
+         as SH and the shell would only hand it back and forth",
         REPEAT_WINDOW.as_secs()
     )
 }

@@ -348,7 +348,7 @@ impl RemoteShell {
             out.push((item.clone(), target.clone()));
             if found.is_some() {
                 let n = NEXT.fetch_add(1, Ordering::Relaxed);
-                let part = format!("arke-new-{}-{n}.tmp", std::process::id());
+                let part = format!("sh-new-{}-{n}.tmp", std::process::id());
                 let part = item.folder.join(part);
                 swaps.push((part.clone(), target));
                 wanted.push((place, part));

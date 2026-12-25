@@ -516,9 +516,9 @@ fn log_answer(d: &Drive, report: &Report) -> bool {
             let length =
                 duration.map_or_else(|| "length unknown".to_owned(), |s| format!("{s:.1} s"));
             let whose = if *adapter == d.adapter {
-                "Arke's"
+                "SH's"
             } else {
-                "not Arke's"
+                "not SH's"
             };
             log::info!(
                 "video {}: opened, {width} x {height}, {length}, sound: {has_audio}, adapter \

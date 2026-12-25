@@ -38,6 +38,20 @@ use crate::instance::{
 const MAX_MESSAGE_BYTES: usize = 128 * 1024;
 
 fn pipe_name() -> Vec<u16> {
+    pipe_name_of("sh")
+}
+
+/// The pipe of the builds up to SH v40, which went by the name of the program SH is made from.
+fn old_pipe_name() -> Vec<u16> {
+    pipe_name_of("arke")
+}
+
+/// Whether such a build runs.
+pub(crate) fn old_named_copy_runs() -> bool {
+    pipe_exists(&old_pipe_name())
+}
+
+fn pipe_name_of(program: &str) -> Vec<u16> {
     let mut session = 0u32;
     // SAFETY: no arguments; returns this process's ID.
     let pid = unsafe { GetCurrentProcessId() };
@@ -52,7 +66,7 @@ fn pipe_name() -> Vec<u16> {
         let key = dir.to_string_lossy().to_lowercase();
         format!("-p{:016x}", arke_core::hash::fnv1a(key.as_bytes()))
     });
-    let name = format!(r"\\.\pipe\arke{profile}{portable}.{session}.{user}");
+    let name = format!(r"\\.\pipe\{program}{profile}{portable}.{session}.{user}");
     arke_core::wide(name)
 }
 
@@ -206,7 +220,7 @@ fn serve_for<R: Into<Reply>>(
     handler: impl Fn(Request) -> R + Send + 'static,
 ) {
     let spawned = std::thread::Builder::new()
-        .name("arke-instance".into())
+        .name("sh-instance".into())
         .spawn(move || {
             let Listener { first, name, sid } = listener;
             // Only fails with the instance that worked for the first one, so not realistically.
@@ -315,7 +329,7 @@ fn send_to(name: Vec<u16>, req: &Request, timeout: Duration) -> SendOutcome {
     let message = encode(req);
     let (tx, rx) = flume::bounded(1);
     let spawned = std::thread::Builder::new()
-        .name("arke-instance-client".into())
+        .name("sh-instance-client".into())
         .spawn(move || {
             let _ = tx.send(exchange(&name, &message));
         });
@@ -429,7 +443,7 @@ fn ask_at(name: Vec<u16>, json: &str, timeout: Duration) -> Asked {
     let message = encode(&Request::Api(json.to_owned()));
     let (tx, rx) = flume::bounded(1);
     let spawned = std::thread::Builder::new()
-        .name("arke-instance-api".into())
+        .name("sh-instance-api".into())
         .spawn(move || {
             let asked = match connect(&name) {
                 Ok(pipe) => talk_for_reply(&pipe, &message),
@@ -519,7 +533,7 @@ fn quit_at(name: &[u16], exe: &Path, timeout: Duration) -> Quit {
     let (tx, rx) = flume::bounded(1);
     let (pipe_name, exe) = (name.to_vec(), exe.to_path_buf());
     let spawned = std::thread::Builder::new()
-        .name("arke-instance-quit".into())
+        .name("sh-instance-quit".into())
         .spawn(move || {
             let Ok(pipe) = connect(&pipe_name) else {
                 let _ = tx.send(Answer::Plain);
@@ -572,7 +586,11 @@ fn quit_at(name: &[u16], exe: &Path, timeout: Duration) -> Quit {
 /// over. Returns whether another copy was asked to quit. The same exe started again hands over to
 /// the resident copy as before, and so does an older build (a pin or shortcut of an old exe).
 pub(crate) fn replace_other_copy(exe: &Path, timeout: Duration) -> bool {
-    let name = pipe_name();
+    let old = replace_copy_at(old_pipe_name(), exe, timeout);
+    replace_copy_at(pipe_name(), exe, timeout) || old
+}
+
+fn replace_copy_at(name: Vec<u16>, exe: &Path, timeout: Duration) -> bool {
     if !pipe_exists(&name) {
         return false;
     }

@@ -270,7 +270,12 @@ pub fn is_arke_exe(name: &str) -> bool {
     let stem = path
         .file_stem()
         .map_or_default(|s| s.to_string_lossy().to_ascii_lowercase());
-    exe && (stem == "arke" || (stem.starts_with("arke-") && stem != "arke-indexd"))
+    // SH's own: installed as `SH.exe`, downloaded as `SH_v40.exe`.
+    let sh = stem == "sh"
+        || stem
+            .strip_prefix("sh_v")
+            .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()));
+    exe && (sh || stem == "arke" || (stem.starts_with("arke-") && stem != "arke-indexd"))
 }
 
 /// The exe path inside `"<exe>"<suffix>`.
@@ -921,7 +926,7 @@ pub fn describe(reg: &dyn Registry, exe: &Path) -> Vec<String> {
                 command.as_deref().and_then(registered_exe),
             ) {
                 (None, _) => "not set (File Explorer)".to_string(),
-                (_, Some(path)) if path == exe => "this Arke".to_string(),
+                (_, Some(path)) if path == exe => "this SH".to_string(),
                 (_, Some(path)) => format!(
                     "another exe ({})",
                     path.file_name()
@@ -932,9 +937,7 @@ pub fn describe(reg: &dyn Registry, exe: &Path) -> Vec<String> {
             let delegate = match read(&key, "DelegateExecute").as_deref() {
                 None => "no DelegateExecute",
                 Some("") => "DelegateExecute empty",
-                Some(id) if id.eq_ignore_ascii_case(ARKE_CLSID) => {
-                    "DelegateExecute Arke's COM class"
-                }
+                Some(id) if id.eq_ignore_ascii_case(ARKE_CLSID) => "DelegateExecute SH's COM class",
                 Some(_) => "DelegateExecute set (the shell's own handler runs)",
             };
             format!("- {label}: {who}, {delegate}")
@@ -947,7 +950,7 @@ pub fn describe(reg: &dyn Registry, exe: &Path) -> Vec<String> {
             let who = match server.as_deref().and_then(|text| command_exe(text, "")) {
                 None if server.is_none() => "not registered".to_string(),
                 None => "another program".to_string(),
-                Some(path) if path == exe => "this Arke".to_string(),
+                Some(path) if path == exe => "this SH".to_string(),
                 Some(path) => format!(
                     "another exe ({})",
                     path.file_name()
@@ -1008,9 +1011,7 @@ pub fn describe_open_commands(
             let delegate_text = match delegate.as_deref() {
                 None => "no DelegateExecute",
                 Some("") => "DelegateExecute empty",
-                Some(id) if id.eq_ignore_ascii_case(ARKE_CLSID) => {
-                    "DelegateExecute Arke's COM class"
-                }
+                Some(id) if id.eq_ignore_ascii_case(ARKE_CLSID) => "DelegateExecute SH's COM class",
                 Some(_) => "DelegateExecute set",
             };
             let Some(command) = command else {
@@ -1045,7 +1046,7 @@ pub fn describe_open_commands(
         Some(who) => format!(
             "- Opening a folder with \"Open\" fails with 0x800401F5 (application not found): {who}, which is missing"
         ),
-        None => "- No Directory or Drive open command names a missing exe (a failure through Arke's COM class is \"class not registered\" or \"server execution failed\", not 0x800401F5)".to_owned(),
+        None => "- No Directory or Drive open command names a missing exe (a failure through SH's COM class is \"class not registered\" or \"server execution failed\", not 0x800401F5)".to_owned(),
     });
     lines
 }

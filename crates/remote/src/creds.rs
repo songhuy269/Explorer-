@@ -1,5 +1,5 @@
 //! Saved passwords: Windows Credential Manager, generic credential
-//! `Arke:<scheme>://<user>@<host>:<port>`, written only when the user ticks "Remember". Never in
+//! `SH:<scheme>://<user>@<host>:<port>`, written only when the user ticks "Remember". Never in
 //! settings or any file of Arke's.
 
 use arke_core::remote::RemoteUrl;
@@ -31,7 +31,7 @@ impl SecretStore for NoSecrets {
     fn forget(&self, _: &RemoteUrl) {}
 }
 
-/// Credential Manager target name: `Arke:<scheme>://<user>@<host>:<port>`, so a password is only
+/// Credential Manager target name: `SH:<scheme>://<user>@<host>:<port>`, so a password is only
 /// read back for the location it was saved for.
 pub fn target_name(url: &RemoteUrl) -> String {
     let host = if url.host.contains(':') {
@@ -84,29 +84,55 @@ pub fn owners_of_host_passwords(places: &[RemoteUrl]) -> Vec<&RemoteUrl> {
     owners
 }
 
-/// Prefix of every target name Arke writes (`Arke:...`).
-pub const TARGET_PREFIX: &str = "Arke:";
+/// Prefix of every target name Arke writes (`SH:...`).
+pub const TARGET_PREFIX: &str = "SH:";
+
+/// The prefix up to SH v40.
+#[cfg(windows)]
+const OLD_PREFIX: &str = "Arke:";
+
+/// Gives the passwords saved by builds up to SH v40 SH's prefix; `keep` leaves the old ones too
+/// (the original program is installed). Returns how many went.
+#[cfg(windows)]
+#[must_use]
+pub fn take_over_old(keep: bool) -> usize {
+    let mut moved = 0;
+    for old in targets(OLD_PREFIX).unwrap_or_default() {
+        let new = format!("{TARGET_PREFIX}{}", &old[OLD_PREFIX.len()..]);
+        if CredentialManager::read(&new).is_none() {
+            let Some((user, secret)) = CredentialManager::read(&old) else {
+                continue;
+            };
+            let _ = CredentialManager::write(&new, &user, &secret);
+        }
+        if !keep && CredentialManager::read(&new).is_some() && CredentialManager::delete(&old) {
+            moved += 1;
+        }
+    }
+    moved
+}
 
 /// Whether a Credential Manager target name is one of Arke's (case as Windows compares them).
 #[must_use]
 pub fn is_arke_target(name: &str) -> bool {
-    name.get(..TARGET_PREFIX.len())
-        .is_some_and(|p| p.eq_ignore_ascii_case(TARGET_PREFIX))
-        && name.len() > TARGET_PREFIX.len()
+    has_prefix(name, TARGET_PREFIX)
 }
 
-/// Deletes every saved Arke password (uninstall). Returns how many were removed.
-///
-/// # Errors
-/// Listing the saved credentials failed (other than there being none).
+fn has_prefix(name: &str, prefix: &str) -> bool {
+    name.get(..prefix.len())
+        .is_some_and(|p| p.eq_ignore_ascii_case(prefix))
+        && name.len() > prefix.len()
+}
+
+/// The target names of every generic credential that starts with `prefix`.
 #[cfg(windows)]
-pub fn forget_all() -> windows::core::Result<usize> {
+fn targets(prefix: &str) -> windows::core::Result<Vec<String>> {
     use windows::Win32::Foundation::ERROR_NOT_FOUND;
     use windows::Win32::Security::Credentials::{
-        CRED_ENUMERATE_FLAGS, CRED_TYPE_GENERIC, CREDENTIALW, CredDeleteW, CredEnumerateW, CredFree,
+        CRED_ENUMERATE_FLAGS, CRED_TYPE_GENERIC, CREDENTIALW, CredEnumerateW, CredFree,
     };
     use windows::core::PCWSTR;
-    let filter = wide(format!("{TARGET_PREFIX}*"));
+    let filter = wide(format!("{prefix}*"));
     let mut count = 0u32;
     let mut list: *mut *mut CREDENTIALW = std::ptr::null_mut();
     // SAFETY: filter is NUL-terminated; on success `list` points to `count` entries freed below.
@@ -120,7 +146,7 @@ pub fn forget_all() -> windows::core::Result<usize> {
     };
     match listed {
         Ok(()) => {}
-        Err(err) if err.code() == ERROR_NOT_FOUND.to_hresult() => return Ok(0),
+        Err(err) if err.code() == ERROR_NOT_FOUND.to_hresult() => return Ok(Vec::new()),
         Err(err) => return Err(err),
     }
     let mut targets = Vec::new();
@@ -135,18 +161,25 @@ pub fn forget_all() -> windows::core::Result<usize> {
         // SAFETY: TargetName is a NUL-terminated string inside the list, valid until CredFree.
         let name = unsafe { cred.TargetName.to_string() };
         if let Ok(name) = name
-            && is_arke_target(&name)
+            && has_prefix(&name, prefix)
         {
             targets.push(name);
         }
     }
     // SAFETY: the list CredEnumerateW allocated; nothing points into it after this.
     unsafe { CredFree(list.cast()) };
+    Ok(targets)
+}
+
+/// Deletes every saved password of SH's (uninstall). Returns how many were removed.
+///
+/// # Errors
+/// Listing the saved credentials failed (other than there being none).
+#[cfg(windows)]
+pub fn forget_all() -> windows::core::Result<usize> {
     let mut removed = 0;
-    for name in targets {
-        let target = wide(&name);
-        // SAFETY: target is NUL-terminated.
-        if unsafe { CredDeleteW(PCWSTR(target.as_ptr()), CRED_TYPE_GENERIC, None) }.is_ok() {
+    for name in targets(TARGET_PREFIX)? {
+        if CredentialManager::delete(&name) {
             removed += 1;
         }
     }
@@ -225,6 +258,30 @@ impl CredentialManager {
         secret.map(|secret| (user, secret))
     }
 
+    /// Saves `secret` of `user` under `target`.
+    fn write(target: &str, user: &str, secret: &str) -> windows::core::Result<()> {
+        use windows::Win32::Security::Credentials::{
+            CRED_PERSIST_LOCAL_MACHINE, CRED_TYPE_GENERIC, CREDENTIALW, CredWriteW,
+        };
+        use windows::core::PWSTR;
+        let mut target = wide(target);
+        let mut name = wide(user);
+        let mut blob: Vec<u8> = secret.encode_utf16().flat_map(u16::to_le_bytes).collect();
+        let credential = CREDENTIALW {
+            Type: CRED_TYPE_GENERIC,
+            TargetName: PWSTR(target.as_mut_ptr()),
+            CredentialBlobSize: u32::try_from(blob.len()).unwrap_or(0),
+            CredentialBlob: blob.as_mut_ptr(),
+            Persist: CRED_PERSIST_LOCAL_MACHINE,
+            UserName: PWSTR(name.as_mut_ptr()),
+            ..Default::default()
+        };
+        // SAFETY: the buffers credential points to are valid for the call.
+        let saved = unsafe { CredWriteW(&raw const credential, 0) };
+        blob.fill(0);
+        saved
+    }
+
     /// Deletes what is saved under `target`; whether it was.
     fn delete(target: &str) -> bool {
         use windows::Win32::Security::Credentials::{CRED_TYPE_GENERIC, CredDeleteW};
@@ -266,31 +323,13 @@ impl SecretStore for CredentialManager {
     }
 
     fn save(&self, url: &RemoteUrl, secret: &str) {
-        use windows::Win32::Security::Credentials::{
-            CRED_PERSIST_LOCAL_MACHINE, CRED_TYPE_GENERIC, CREDENTIALW, CredWriteW,
-        };
-        use windows::core::PWSTR;
         let Some(user) = &url.user else { return };
-        let mut target = wide(target_name(url));
-        let mut name = wide(user);
-        let mut blob: Vec<u8> = secret.encode_utf16().flat_map(u16::to_le_bytes).collect();
-        let credential = CREDENTIALW {
-            Type: CRED_TYPE_GENERIC,
-            TargetName: PWSTR(target.as_mut_ptr()),
-            CredentialBlobSize: u32::try_from(blob.len()).unwrap_or(0),
-            CredentialBlob: blob.as_mut_ptr(),
-            Persist: CRED_PERSIST_LOCAL_MACHINE,
-            UserName: PWSTR(name.as_mut_ptr()),
-            ..Default::default()
-        };
-        // SAFETY: the buffers credential points to are valid for the call.
-        if let Err(err) = unsafe { CredWriteW(&raw const credential, 0) } {
+        if let Err(err) = Self::write(&target_name(url), user, secret) {
             log::warn!(
                 "Credential Manager did not save credentials for {}: {err}",
                 url.host
             );
         }
-        blob.fill(0);
     }
 
     fn forget(&self, url: &RemoteUrl) {
@@ -322,7 +361,7 @@ mod tests {
     fn a_password_is_saved_for_its_location() {
         assert_eq!(
             target_name(&url("sftp://bob@NAS.local/home")),
-            "Arke:sftp://bob@nas.local:22"
+            "SH:sftp://bob@nas.local:22"
         );
         let names = [
             target_name(&url("sftp://bob@nas.local")),
@@ -338,7 +377,7 @@ mod tests {
         }
         assert_eq!(
             target_name(&url("sftp://bob@[::1]:2222")),
-            "Arke:sftp://bob@[::1]:2222"
+            "SH:sftp://bob@[::1]:2222"
         );
     }
 
@@ -358,7 +397,7 @@ mod tests {
             .into_iter()
             .map(target_name)
             .collect();
-        assert_eq!(owners, ["Arke:sftp://bob@solo.local:22"]);
+        assert_eq!(owners, ["SH:sftp://bob@solo.local:22"]);
     }
 
     #[cfg(windows)]
@@ -379,11 +418,11 @@ mod tests {
 
     #[test]
     fn only_arke_targets_are_forgotten() {
-        assert!(is_arke_target("Arke:nas.local"));
-        assert!(is_arke_target("arke:files.example.com"));
-        assert!(!is_arke_target("Arke:"));
-        assert!(!is_arke_target("Arkey:host"));
+        assert!(is_arke_target("SH:nas.local"));
+        assert!(is_arke_target("sh:files.example.com"));
+        assert!(!is_arke_target("SH:"));
+        assert!(!is_arke_target("SHy:host"));
         assert!(!is_arke_target("git:https://github.com"));
-        assert!(!is_arke_target("Ark"));
+        assert!(!is_arke_target("S"));
     }
 }

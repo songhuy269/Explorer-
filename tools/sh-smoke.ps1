@@ -68,7 +68,7 @@ function Shot($name) {
 function Api($json) { ($json | & $Exe --api - 2>&1) -join '' }
 
 # The session SH restores: a folder, Notepad++, Brave, and a folder beside PowerShell.
-$dir = "$env:APPDATA\Arke"; New-Item -ItemType Directory -Force $dir | Out-Null
+$dir = "$env:APPDATA\SH"; New-Item -ItemType Directory -Force $dir | Out-Null
 $settings = @{ start_location = 'last_session'; onboarding_done = $true; onboarding_offered = $true; whats_new_auto = $false
   update_auto = $false; keep_running = $false; confirm_close_tabs = $false; open_folders_in_arke = $false; welcome_seen = $true }
 $tab = { param($panes, $more) @{ panes = $panes; active_pane = 0; ratio = 0.5 } + $more }
@@ -188,12 +188,12 @@ $stuck = @($left | Where-Object { -not ($_.Class -eq 'Chrome_WidgetWin_1' -and $
 Check ($stuck.Count -eq 0) "its programs closed with it, or ask on the desktop ($($left | ForEach-Object { "$($_.Class) visible=$($_.Visible) $($_.L),$($_.T)-$($_.R),$($_.B)" }))"
 Check ([W]::IsWindowVisible([W]::FindWindow('Shell_TrayWnd', $null))) 'the taskbar shows'
 Shot 'after-quit'
-Copy-Item "$env:LOCALAPPDATA\Arke\arke.log" $Out -ErrorAction SilentlyContinue
-$problems = @(Select-String -Path "$Out\arke.log" -Pattern 'panic|\[crash\]| ERROR ' -ErrorAction SilentlyContinue)
+Copy-Item "$env:LOCALAPPDATA\SH\sh.log" $Out -ErrorAction SilentlyContinue
+$problems = @(Select-String -Path "$Out\sh.log" -Pattern 'panic|\[crash\]| ERROR ' -ErrorAction SilentlyContinue)
 Check ($problems.Count -eq 0) "no error in SH's log ($($problems | Select-Object -First 5 | ForEach-Object Line))"
 # So the next run starts afresh.
 Get-Process SH, brave, 'notepad++' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
-Remove-Item "$env:LOCALAPPDATA\Programs\SH\SH.exe", "$env:LOCALAPPDATA\Arke\arke.log" -Force -ErrorAction SilentlyContinue
+Remove-Item "$env:LOCALAPPDATA\Programs\SH\SH.exe", "$env:LOCALAPPDATA\SH\sh.log" -Force -ErrorAction SilentlyContinue
 # Small copies in the log, for where the files can't be fetched.
 if ($env:SH_SMOKE_INLINE) {
   $codec = [Drawing.Imaging.ImageCodecInfo]::GetImageEncoders() | Where-Object MimeType -eq 'image/jpeg'

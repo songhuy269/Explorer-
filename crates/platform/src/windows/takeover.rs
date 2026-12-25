@@ -575,11 +575,11 @@ fn used_before_text(found: Option<(Option<u32>, Option<u32>)>, exe: Option<&str>
     match found {
         None => "no program in use before found".to_owned(),
         Some((theirs, ours)) if !leaves_to_explorer(theirs, ours) => {
-            "program in use before not above Arke's level".to_owned()
+            "program in use before not above SH's level".to_owned()
         }
-        Some((Some(_), Some(_))) => format!("program in use before{named} above Arke's level"),
+        Some((Some(_), Some(_))) => format!("program in use before{named} above SH's level"),
         Some(_) => {
-            format!("program in use before{named} of a level Arke can't read, counted as above")
+            format!("program in use before{named} of a level SH can't read, counted as above")
         }
     }
 }
@@ -597,19 +597,19 @@ fn launcher_above_text(
 ) -> String {
     let level = match levels {
         (Some(theirs), Some(ours)) => {
-            format!("launcher above Arke's integrity level ({theirs:#x}, Arke {ours:#x})")
+            format!("launcher above SH's integrity level ({theirs:#x}, SH {ours:#x})")
         }
-        _ => "launcher of an integrity level Arke can't read, counted as above".to_owned(),
+        _ => "launcher of an integrity level SH can't read, counted as above".to_owned(),
     };
     let parent = match parent {
         Some((name, true)) => format!("started by {name} (the shell)"),
         Some((name, false)) => format!("started by {name}"),
-        None => "started by a program Arke can't name".to_owned(),
+        None => "started by a program SH can't name".to_owned(),
     };
     let what = if takes {
-        "Arke would have taken its folder"
+        "SH would have taken its folder"
     } else {
-        "a place Arke leaves to File Explorer anyway"
+        "a place SH leaves to File Explorer anyway"
     };
     format!("{level}, {parent}; {what}, leaving it")
 }
@@ -1607,7 +1607,7 @@ impl Early {
         if !takeover::started_after(created, self.hooked) {
             log::debug!("takeover: early: explorer.exe {pid} predates the hook, leaving it");
             if shell_pid() != Some(pid) {
-                self.leave(pid, String::new(), "it was running before Arke watched");
+                self.leave(pid, String::new(), "it was running before SH watched");
             }
             return (false, Some(created));
         }
@@ -1681,7 +1681,7 @@ impl Early {
                     takes,
                 )
             );
-            self.leave(pid, args.to_owned(), "above Arke's integrity level");
+            self.leave(pid, args.to_owned(), "above SH's integrity level");
             // Arke can't end it, so its folder reaches the shell, whose window the watcher takes
             // as usual: hide that window as it shows instead of after it was on screen (#2253).
             // Not when the watcher would leave it (Arke asked for it), which would only delay it.
@@ -1698,7 +1698,7 @@ impl Early {
             self.leave(
                 pid,
                 args.to_owned(),
-                "not a folder Arke takes, as far as it looked",
+                "not a folder SH takes, as far as it looked",
             );
             return None;
         };
@@ -2076,7 +2076,7 @@ fn early_left_note() -> String {
 fn left_text(left: Option<&Left>, now: Instant) -> String {
     let Some(left) = left else {
         return "no File Explorer launcher was left alone before it (it came without one, or from \
-                one Arke ended after it had handed over)"
+                one SH ended after it had handed over)"
             .to_owned();
     };
     let args = if left.args.is_empty() {
