@@ -81,3 +81,19 @@ Start-Process $Exe; Start-Sleep 12
 $sh = (Get-Process SH | Where-Object MainWindowHandle -ne 0 | Select-Object -First 1).MainWindowHandle
 [T]::SetForegroundWindow($sh) | Out-Null; Start-Sleep 1
 Shot 'start' 0 0 1024 768 60
+function New-Windows($before) { @([T]::Visible() | Where-Object { $before -notcontains $_ -and $_ -notmatch "''$|ArkeWindow" }) -join ' | ' }
+function Clean($before) { Get-Process mmc, rundll32, SystemSettings -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+  $a = New-Object -ComObject Shell.Application; @($a.Windows()) | ForEach-Object { try { $_.Quit() } catch {} }; Start-Sleep 2; [T]::SetForegroundWindow($sh) | Out-Null; Start-Sleep 1 }
+$before = [T]::Visible()
+[T]::Go(106, 224); [T]::Click($true); Start-Sleep 2; Shot 'menu' 0 0 1024 768 70; [T]::Keys(0x1B); Start-Sleep 1
+$rows = @(@(1, 'File Explorer', 'CabinetWClass'), @(2, 'Manage', 'MMC|Computer Management'), @(4, 'Disconnect', 'Disconnect|#32770|network'), @(5, 'Add a network location', 'Add Network|Location'), @(6, 'Properties', 'Settings|System'))
+foreach ($r in $rows) {
+  [T]::Go(106, 224); [T]::Click($true); Start-Sleep 1
+  for ($i = 0; $i -lt $r[0]; $i++) { [T]::Keys(0x28); Start-Sleep -Milliseconds 120 }
+  [T]::Keys(0x0D); Start-Sleep 7
+  $n = New-Windows $before; Check ($n -match $r[2]) "$($r[1]) -> $n"; Shot "row$($r[0])" 0 0 1024 768 35
+  Clean
+}
+[T]::Go(624, 98); [T]::Click($false); Start-Sleep 7; $n = New-Windows $before; Check ($n -match "CabinetWClass 'Windows'") "the button at a folder -> $n"; Shot 'button' 0 0 1024 768 50; Clean
+[T]::Go(100, 98); [T]::Click($false); Start-Sleep 2; [T]::Go(624, 98); [T]::Click($false); Start-Sleep 7; $n = New-Windows $before; Check ($n -match "CabinetWClass") "the button on Home -> $n"; Clean
+"failed: $script:bad"
