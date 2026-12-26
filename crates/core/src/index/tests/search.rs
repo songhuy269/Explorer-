@@ -492,7 +492,13 @@ fn vietnamese_names_are_found_without_accents() {
     };
     let name = "DA2026067 - Bản vẽ kết cấu ĐƯỜNG ống trục 35.pdf";
     for names in [NameMatch::Any, NameMatch::Similar, NameMatch::Exact] {
-        for text in ["ban ve", "ket cau", "duong ong", "truc 35 ban ve pdf", "bản ve"] {
+        for text in [
+            "ban ve",
+            "ket cau",
+            "duong ong",
+            "truc 35 ban ve pdf",
+            "bản ve",
+        ] {
             assert!(found(text, name, names), "{text} {names:?}");
         }
         for text in ["bàn", "kệt", "mat bang"] {
@@ -508,7 +514,10 @@ fn a_drive_letter_before_the_name_keeps_to_that_drive() {
     let fs = FakeFs::new();
     fs.insert_dir(r"C:\", vec![file("Bản vẽ nháp.pdf")]);
     fs.insert_dir(r"N:\", vec![dir("Dự án")]);
-    fs.insert_dir(r"N:\Dự án", vec![file("Bản vẽ điện.pdf"), file("Hợp đồng.docx")]);
+    fs.insert_dir(
+        r"N:\Dự án",
+        vec![file("Bản vẽ điện.pdf"), file("Hợp đồng.docx")],
+    );
     let index = Index::build(
         fs.as_ref(),
         &[PathBuf::from(r"C:\"), PathBuf::from(r"N:\")],
