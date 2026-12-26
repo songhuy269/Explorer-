@@ -230,6 +230,25 @@ fn create() -> windows::core::Result<HWND> {
     };
     // SAFETY: a filled class, its name a static string.
     unsafe { RegisterClassW(&raw const class) };
+    // An owner, never shown: without one the box, in front of all, passes for SH's main window
+    // with programs that look for it.
+    // SAFETY: a class of the system's; no pointers are passed on.
+    let owner = unsafe {
+        CreateWindowExW(
+            WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+            w!("Static"),
+            None,
+            WS_POPUP,
+            0,
+            0,
+            0,
+            0,
+            None,
+            None,
+            Some(module.into()),
+            None,
+        )
+    }?;
     // No title: SH's own windows are told by theirs (`taskbar::in_sight`).
     // SAFETY: the class registered above; no pointers are passed on.
     unsafe {
@@ -242,7 +261,7 @@ fn create() -> windows::core::Result<HWND> {
             0,
             SMALL.0,
             SMALL.1,
-            None,
+            Some(owner),
             None,
             Some(module.into()),
             None,
