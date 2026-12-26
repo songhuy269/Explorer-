@@ -104,7 +104,7 @@ Shot 'folder' 0 0 1024 768 55
 
 "--- a file from the folder tab"
 $at = New-Object Drawing.Point 372, 212
-Drag $at ([T]::Mid($box)) 'over'; Start-Sleep 8; Shot 'saved' 0 0 1024 768 50
+Drag $at ([T]::Mid($box)) 'over'; Start-Sleep 2; Shot 'saved' 0 0 1024 768 50
 "   $(Last)"; Check ((Last) -match 'hong.png.*400x300 ok=true') 'the file reached the library'; Check (@(Server).Count -eq 1) 'SH started the server for it'
 "   main window handle is the box: $((Get-Process SH | Select-Object -First 1).MainWindowHandle -eq $box)"; Check (Test-Path C:\pics\hong.png) 'the file stays in its folder'
 Start-Sleep 4; "   box: $([T]::Rect($box))"
@@ -112,7 +112,7 @@ Start-Sleep 4; "   box: $([T]::Rect($box))"
 "--- a picture from a page in the Brave tab"
 Start-Process $h -ArgumentList '--url', 'http://127.0.0.1:47831/pic'; Start-Sleep 25
 $at = [T]::Magenta(120, 700); "   the picture at $at"; $n = @(Got).Count; Check ([T]::IsWindowVisible($box)) 'the box is over the Brave tab'
-Drag (New-Object Drawing.Point ($at.X + 60), ($at.Y + 60)) ([T]::Mid($box)) 'brave'; Start-Sleep 5; Shot 'bravesaved' 0 0 1024 768 50
+Drag (New-Object Drawing.Point ($at.X + 60), ($at.Y + 60)) ([T]::Mid($box)) 'brave'; Start-Sleep 1; Shot 'bravesaved' 0 0 1024 768 50
 "   $(Last)"; Check (@(Got).Count -eq $n + 1 -and (Last) -match 'Hoa sen.*pic.png.*320x200 ok=true') 'the page picture reached the library'
 Start-Sleep 5
 
