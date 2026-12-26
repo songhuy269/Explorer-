@@ -57,16 +57,24 @@ pub(super) const fn app_name(app: DockApp) -> &'static str {
         DockApp::Tasks => "Quản lý công việc",
         DockApp::NotepadPp => "Notepad++",
         DockApp::Claude2 => "Claude 2",
+        DockApp::Photos => "Kho Ảnh",
     }
 }
 
+/// Whether the program is one without an installer, run from wherever it was unpacked: found
+/// there, or picked once.
+const fn portable(app: DockApp) -> bool {
+    matches!(app, DockApp::Tasks | DockApp::Photos)
+}
+
 /// The programs the Apps menu offers (Brave has its own button).
-pub(super) const MENU_APPS: [DockApp; 7] = [
+pub(super) const MENU_APPS: [DockApp; 8] = [
     DockApp::Claude,
     DockApp::Claude2,
     DockApp::ChatGpt,
     DockApp::Zalo,
     DockApp::Tasks,
+    DockApp::Photos,
     DockApp::NotepadPp,
     DockApp::PowerShell,
 ];
@@ -83,6 +91,7 @@ pub(super) const fn session_page(app: DockApp) -> crate::settings::SessionPage {
         DockApp::Tasks => SessionPage::Tasks,
         DockApp::NotepadPp => SessionPage::Notepadpp,
         DockApp::Claude2 => SessionPage::Claude2,
+        DockApp::Photos => SessionPage::Photos,
     }
 }
 
@@ -97,6 +106,7 @@ pub(super) const fn app_of_page(page: crate::settings::SessionPage) -> Option<Do
         SessionPage::Tasks => Some(DockApp::Tasks),
         SessionPage::Notepadpp => Some(DockApp::NotepadPp),
         SessionPage::Claude2 => Some(DockApp::Claude2),
+        SessionPage::Photos => Some(DockApp::Photos),
         SessionPage::Settings | SessionPage::Recycle => None,
     }
 }
@@ -108,6 +118,7 @@ pub(super) const fn app_icon(app: DockApp) -> Icon {
         DockApp::Claude | DockApp::Claude2 | DockApp::ChatGpt | DockApp::Zalo => Icon::Feedback,
         DockApp::PowerShell => Icon::Terminal,
         DockApp::Tasks => Icon::Calendar,
+        DockApp::Photos => Icon::Image,
         DockApp::NotepadPp => Icon::PageLine,
     }
 }
@@ -714,10 +725,11 @@ impl Workspace {
         }
     }
 
-    /// SH: "Quản lý công việc" wasn't found: the Windows "Open" dialog picks its program file,
+    /// SH: a [`portable`] program wasn't found: the Windows "Open" dialog picks its program file,
     /// kept in the settings, and the tab opens it.
-    fn pick_tasks_exe(
+    fn pick_portable_exe(
         &mut self,
+        app: DockApp,
         view: gpui::EntityId,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -742,7 +754,13 @@ impl Workspace {
                     let _ = this.update(cx, |this, cx| {
                         let store = SettingsStore::global(cx);
                         store.update(cx, |store, cx| {
-                            store.update(|st| st.tasks_exe = Some(path), cx);
+                            store.update(
+                                |st| match app {
+                                    DockApp::Photos => st.photos_exe = Some(path),
+                                    _ => st.tasks_exe = Some(path),
+                                },
+                                cx,
+                            );
                         });
                         this.reopen_dock_of(view, window, cx);
                     });
@@ -917,6 +935,10 @@ impl Workspace {
                 .clone();
             dock::set_tasks_exe(known);
         }
+        if app == DockApp::Photos {
+            let store = SettingsStore::global(cx);
+            dock::set_photos_exe(store.read(cx).settings.photos_exe.clone());
+        }
         // The program's window on show is taken as it is, wherever it was installed.
         if !app.own_window()
             && let Some(found) = dock::main_window(app)
@@ -943,10 +965,16 @@ impl Workspace {
                 .background_executor()
                 .spawn(async move { app.launch(dir.as_deref()) })
                 .await;
-            if launched.is_err() {
+            if let Err(err) = launched {
+                log::warn!("{} did not start: {err}", app_name(app));
                 dock::unwatch(watch, None);
-                state.set(if app.own_window() || app == DockApp::Tasks {
-                    Dock::NotInstalled
+                state.set(if app.own_window() || portable(app) {
+                    // The photo library is there, but it or the Brave to show it doesn't start.
+                    if app == DockApp::Photos && err.kind() != std::io::ErrorKind::NotFound {
+                        Dock::Failed
+                    } else {
+                        Dock::NotInstalled
+                    }
                 } else {
                     Dock::NotRunning
                 });
@@ -1167,8 +1195,12 @@ impl Workspace {
                 view,
                 cx,
             ),
-            Dock::NotInstalled if page.app == DockApp::Tasks => message(
-                t!("browser.tasks_missing").into_owned(),
+            Dock::NotInstalled if portable(page.app) => message(
+                if page.app == DockApp::Photos {
+                    t!("browser.photos_missing").into_owned()
+                } else {
+                    t!("browser.tasks_missing").into_owned()
+                },
                 Some(t!("browser.tasks_pick").into_owned()),
                 view,
                 cx,
@@ -1237,8 +1269,19 @@ fn dock_button_look(id: impl Into<gpui::ElementId>, icon: Icon) -> gpui::Statefu
         )
 }
 
-/// SH: where "Quản lý công việc" runs from, kept for next time.
+/// SH: where a [`portable`] program runs from, kept for next time.
 fn remember_exe(app: DockApp, found: isize, cx: &mut App) {
+    if app == DockApp::Photos {
+        // Its window is a Brave's; the launch knows.
+        let exe = dock::photos_exe();
+        let store = SettingsStore::global(cx);
+        if exe.is_some() && store.read(cx).settings.photos_exe != exe {
+            store.update(cx, |store, cx| {
+                store.update(|st| st.photos_exe = exe, cx);
+            });
+        }
+        return;
+    }
     if app != DockApp::Tasks {
         return;
     }
@@ -1294,11 +1337,12 @@ fn message(
                     .text_color(theme::text())
                     .child(label)
                     .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                        let missing = this.dock_over(view).is_some_and(|p| {
-                            p.app == DockApp::Tasks && p.dock.get() == Dock::NotInstalled
-                        });
-                        if missing {
-                            this.pick_tasks_exe(view, window, cx);
+                        let missing = this
+                            .dock_over(view)
+                            .filter(|p| portable(p.app) && p.dock.get() == Dock::NotInstalled)
+                            .map(|p| p.app);
+                        if let Some(app) = missing {
+                            this.pick_portable_exe(app, view, window, cx);
                         } else {
                             this.reopen_dock_of(view, window, cx);
                         }

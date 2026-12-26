@@ -75,6 +75,9 @@ pub enum DockApp {
     /// SH: Claude's website in a Brave app window with a profile of its own, for a second
     /// Claude account beside the Claude app's (each keeps its own sign-in).
     Claude2,
+    /// SH: the photo library "Kho Ảnh" (`photos.rs`): its page in a Brave app window with a
+    /// profile of its own.
+    Photos,
 }
 
 /// SH: a link the next Brave window SH opens shows (see [`open_url_next`]).
@@ -108,9 +111,20 @@ pub fn open_url_in(child: isize, url: String) {
 /// Its name in a Brave process's command line tells that Brave from the user's.
 const CLAUDE2_PROFILE: &str = "ClaudeAccount2";
 
-/// Whether `pid` (a `brave.exe`) is the Brave of the second Claude account.
-fn is_claude2(pid: u32) -> bool {
-    super::takeover::command_line_of(pid).is_some_and(|line| line.contains(CLAUDE2_PROFILE))
+/// The same for the photo library's page.
+const PHOTOS_PROFILE: &str = "KhoAnhTab";
+
+/// Which program's `pid` (a `brave.exe`) is: the user's Brave, or one SH started with a profile
+/// of its own.
+fn brave_of(pid: u32) -> DockApp {
+    let line = super::takeover::command_line_of(pid).unwrap_or_default();
+    if line.contains(CLAUDE2_PROFILE) {
+        DockApp::Claude2
+    } else if line.contains(PHOTOS_PROFILE) {
+        DockApp::Photos
+    } else {
+        DockApp::Brave
+    }
 }
 
 /// SH: where "Quản lý công việc" is, as SH last saw or was told it.
@@ -121,6 +135,21 @@ pub fn set_tasks_exe(path: Option<PathBuf>) {
     if let Ok(mut exe) = TASKS_EXE.lock() {
         *exe = path;
     }
+}
+
+/// SH: where "Kho Ảnh" is, as SH last saw or was told it.
+static PHOTOS_EXE: std::sync::Mutex<Option<PathBuf>> = std::sync::Mutex::new(None);
+
+/// Tells where "Kho Ảnh" is (from SH's settings, or a file picked).
+pub fn set_photos_exe(path: Option<PathBuf>) {
+    if let Ok(mut exe) = PHOTOS_EXE.lock() {
+        *exe = path;
+    }
+}
+
+/// Where "Kho Ảnh" was started from.
+pub fn photos_exe() -> Option<PathBuf> {
+    PHOTOS_EXE.lock().ok().and_then(|e| e.clone())
 }
 
 /// The program file of the process that owns a window.
@@ -138,9 +167,14 @@ fn is_tasks_name(name: &str) -> bool {
         && name.ends_with(".exe")
 }
 
-/// Looks for "Quản lý công việc" where a download is usually unpacked: the Desktop, Downloads
-/// and Documents (three folders deep), and `X:\QuanLyCongViec` on each drive.
-fn find_tasks() -> Option<PathBuf> {
+/// Whether a program file name (lowercase) is "Kho Ảnh"'s.
+fn is_photos_name(name: &str) -> bool {
+    name.starts_with("khoanh") && name.ends_with(".exe")
+}
+
+/// Looks for a portable program, by its file name, where a download is usually unpacked: the Desktop, Downloads
+/// and Documents (three folders deep), and in `X:\\Downloads` and `X:\\<folder>` on each drive.
+fn find_portable(folder: &str, is_name: fn(&str) -> bool) -> Option<PathBuf> {
     let mut budget = 30_000;
     let home = std::env::var_os("USERPROFILE").map(PathBuf::from);
     let mut roots: Vec<PathBuf> = home
@@ -151,14 +185,22 @@ fn find_tasks() -> Option<PathBuf> {
                 .map(move |d| h.join(d))
         })
         .collect();
-    roots.extend(('C'..='H').map(|d| PathBuf::from(format!(r"{d}:\QuanLyCongViec"))));
+    roots
+        .extend(('C'..='H').flat_map(|d| {
+            [folder, "Downloads"].map(|name| PathBuf::from(format!(r"{d}:\{name}")))
+        }));
     roots
         .iter()
-        .find_map(|root| walk_tasks(root, 3, &mut budget))
+        .find_map(|root| newest_in(root, 3, &mut budget, is_name))
 }
 
-/// The newest "Quản lý công việc" build in `dir`, else in its folders `depth` deep.
-fn walk_tasks(dir: &std::path::Path, depth: u32, budget: &mut u32) -> Option<PathBuf> {
+/// The newest build named so in `dir`, else in its folders `depth` deep.
+fn newest_in(
+    dir: &std::path::Path,
+    depth: u32,
+    budget: &mut u32,
+    is_name: fn(&str) -> bool,
+) -> Option<PathBuf> {
     let entries = std::fs::read_dir(dir).ok()?;
     let mut subdirs = Vec::new();
     let mut found: Vec<PathBuf> = Vec::new();
@@ -171,7 +213,7 @@ fn walk_tasks(dir: &std::path::Path, depth: u32, budget: &mut u32) -> Option<Pat
         let Ok(kind) = entry.file_type() else {
             continue;
         };
-        if kind.is_file() && is_tasks_name(&name) {
+        if kind.is_file() && is_name(&name) {
             found.push(entry.path());
             continue;
         }
@@ -188,7 +230,7 @@ fn walk_tasks(dir: &std::path::Path, depth: u32, budget: &mut u32) -> Option<Pat
     }
     subdirs
         .into_iter()
-        .find_map(|d| walk_tasks(&d, depth - 1, budget))
+        .find_map(|d| newest_in(&d, depth - 1, budget, is_name))
 }
 
 impl DockApp {
@@ -203,7 +245,7 @@ impl DockApp {
             Self::PowerShell => &["conhost.exe", "openconsole.exe", "powershell.exe"],
             Self::Tasks => &[],
             Self::NotepadPp => &["notepad++.exe"],
-            Self::Claude2 => &["brave.exe"],
+            Self::Claude2 | Self::Photos => &["brave.exe"],
         }
     }
 
@@ -218,7 +260,7 @@ impl DockApp {
     /// The window class its main windows must have, if one is required.
     const fn class(self) -> Option<&'static str> {
         match self {
-            Self::Brave | Self::Claude2 => Some(CHROME_CLASS),
+            Self::Brave | Self::Claude2 | Self::Photos => Some(CHROME_CLASS),
             Self::PowerShell => Some("ConsoleWindowClass"),
             Self::Claude | Self::ChatGpt | Self::Zalo | Self::Tasks => None,
             Self::NotepadPp => Some("Notepad++"),
@@ -234,6 +276,7 @@ impl DockApp {
             Self::Zalo => "Zalo",
             Self::PowerShell => "Windows PowerShell",
             Self::Tasks => "QuanLyCongViec",
+            Self::Photos => "KhoAnh",
             Self::NotepadPp => "Notepad++",
         }
     }
@@ -312,9 +355,13 @@ impl DockApp {
                 known
                     .as_deref()
                     .and_then(std::path::Path::parent)
-                    .and_then(|dir| walk_tasks(dir, 0, &mut 1_000))
-                    .or_else(find_tasks)
+                    .and_then(|dir| newest_in(dir, 0, &mut 1_000, is_tasks_name))
+                    .or_else(|| find_portable("QuanLyCongViec", is_tasks_name))
             }
+            // The one picked or found before, whatever its name; else a search.
+            Self::Photos => photos_exe()
+                .filter(|exe| exe.is_file())
+                .or_else(|| find_portable("KhoAnh", is_photos_name)),
         }
     }
 
@@ -338,6 +385,9 @@ impl DockApp {
             }
             return command.spawn().map(drop);
         }
+        if self == Self::Photos {
+            return launch_photos();
+        }
         if let Some(exe) = self.exe() {
             let mut command = std::process::Command::new(&exe);
             // Its data file sits beside it, wherever it is started from.
@@ -352,20 +402,7 @@ impl DockApp {
                 }
             }
             if self == Self::Claude2 {
-                // A Brave of its own (its own profile folder, so its own sign-in), showing
-                // claude.ai as an app: no tab strip, no address bar.
-                let profile = std::env::var_os("LOCALAPPDATA")
-                    .map(PathBuf::from)
-                    .unwrap_or_default()
-                    .join("SH")
-                    .join(CLAUDE2_PROFILE);
-                let mut dir = std::ffi::OsString::from("--user-data-dir=");
-                dir.push(&profile);
-                command
-                    .arg(dir)
-                    .arg("--no-first-run")
-                    .arg("--no-default-browser-check")
-                    .arg("--app=https://claude.ai/");
+                app_page(&mut command, CLAUDE2_PROFILE, "https://claude.ai/");
             }
             return command.spawn().map(drop);
         }
@@ -380,6 +417,44 @@ impl DockApp {
             .spawn()
             .map(drop)
     }
+}
+
+/// Makes `brave` show `page` as an app (no tab strip, no address bar), in a Brave of its own: its
+/// own `profile` folder, so its own sign-in.
+fn app_page(brave: &mut std::process::Command, profile: &str, page: &str) {
+    let folder = std::env::var_os("LOCALAPPDATA")
+        .map(PathBuf::from)
+        .unwrap_or_default()
+        .join("SH")
+        .join(profile);
+    let mut dir = std::ffi::OsString::from("--user-data-dir=");
+    dir.push(&folder);
+    brave
+        .arg(dir)
+        .arg("--no-first-run")
+        .arg("--no-default-browser-check")
+        .arg(format!("--app={page}"));
+}
+
+/// Starts the photo library's server, if none runs, and opens its page. An error of the kind
+/// `NotFound` when the program itself isn't.
+fn launch_photos() -> std::io::Result<()> {
+    let exe = DockApp::Photos.exe().ok_or(std::io::ErrorKind::NotFound)?;
+    let other = |what: String| std::io::Error::other(what);
+    let page = super::photos::page(&exe).map_err(|e| other(format!("{}: {e}", exe.display())))?;
+    set_photos_exe(Some(exe));
+    let opened = DockApp::Brave
+        .exe()
+        .ok_or_else(|| other("no Brave to show it".into()))
+        .and_then(|brave| {
+            let mut command = std::process::Command::new(brave);
+            app_page(&mut command, PHOTOS_PROFILE, &page);
+            command.spawn().map(drop)
+        });
+    if opened.is_err() {
+        super::photos::end_soon();
+    }
+    opened
 }
 
 /// The ID of the Start menu's app called `name`, to open it by (`shell:AppsFolder\\<id>`). Blocking;
@@ -524,8 +599,7 @@ fn is_main_window(hwnd: HWND, app: DockApp) -> bool {
     }
     // Both are Brave: a tab waiting for one must not take the other's window.
     match app {
-        DockApp::Brave => !is_claude2(pid_of(hwnd)),
-        DockApp::Claude2 => is_claude2(pid_of(hwnd)),
+        DockApp::Brave | DockApp::Claude2 | DockApp::Photos => brave_of(pid_of(hwnd)) == app,
         _ => true,
     }
 }
@@ -1537,6 +1611,9 @@ pub fn ask_close(child: isize) {
 pub fn quit(child: isize, styles: Styles, app: DockApp, at_exit: bool) {
     let pid = pid_of(hwnd(child));
     close_to_desktop(child, styles);
+    if app == DockApp::Photos && !at_exit {
+        super::photos::end_soon();
+    }
     if !app.lingers() || pid == 0 {
         return;
     }
@@ -1605,6 +1682,8 @@ mod tests {
     fn tells_the_tasks_program_by_its_name() {
         assert!(is_tasks_name("quanlycongviec_app_v7.exe"));
         assert!(!is_tasks_name("quanlycongviec.zip"));
+        assert!(is_photos_name("khoanh.exe"));
+        assert!(!is_photos_name("khoanh.zip"));
     }
 
     /// Several tabs waiting at once each keep a watch of their own.

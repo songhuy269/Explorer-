@@ -505,6 +505,8 @@ pub(crate) enum SessionPage {
     Notepadpp,
     /// SH: Claude's website for a second account.
     Claude2,
+    /// SH: the photo library "Kho Ảnh".
+    Photos,
 }
 
 const fn half() -> f32 {
@@ -1107,6 +1109,8 @@ pub(crate) struct Settings {
     pub(crate) taskbar_autohide_before: bool,
     /// SH: where "Quản lý công việc" runs from (seen running, or picked).
     pub(crate) tasks_exe: Option<PathBuf>,
+    /// SH: where "Kho Ảnh" runs from (found, or picked).
+    pub(crate) photos_exe: Option<PathBuf>,
     /// SH: web links open in a Brave tab in SH (SH picked as the browser in Windows' settings).
     pub(crate) links_in_sh: bool,
     /// SH: a restored tab's program starts when the tab is first opened, not with SH.
@@ -1457,6 +1461,7 @@ impl Default for Settings {
             taskbar_hidden: false,
             taskbar_autohide_before: false,
             tasks_exe: None,
+            photos_exe: None,
             links_in_sh: false,
             dock_when_opened: false,
             collapsed_sections: Vec::new(),

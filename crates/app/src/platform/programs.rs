@@ -28,8 +28,9 @@ mod imp {
         pub(crate) use arke_platform::windows::brave_dock::{
             DockApp, END_ARG, Styles, alive, app_windows, ask_close, caught, close,
             close_to_desktop, dock, docked_at_cursor, end_if_left, exists, main_window, new_window,
-            open_admin_powershell, open_url_in, open_url_next, place, quit, rehome, release_all,
-            rescue, set_tasks_exe, settle, undock, unwatch, wake, watch, window_exe,
+            open_admin_powershell, open_url_in, open_url_next, photos_exe, place, quit, rehome,
+            release_all, rescue, set_photos_exe, set_tasks_exe, settle, undock, unwatch, wake,
+            watch, window_exe,
         };
     }
 
@@ -74,6 +75,7 @@ mod imp {
             Tasks,
             NotepadPp,
             Claude2,
+            Photos,
         }
 
         impl DockApp {
@@ -145,6 +147,10 @@ mod imp {
         pub(crate) fn open_url_in(_: isize, _: String) {}
         pub(crate) fn open_url_next(_: String) {}
         pub(crate) fn set_tasks_exe(_: Option<PathBuf>) {}
+        pub(crate) fn set_photos_exe(_: Option<PathBuf>) {}
+        pub(crate) fn photos_exe() -> Option<PathBuf> {
+            None
+        }
         pub(crate) fn window_exe(_: isize) -> Option<PathBuf> {
             None
         }

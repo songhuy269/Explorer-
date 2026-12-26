@@ -92,6 +92,15 @@ browser.tasks_missing:
   pt-BR: "\"Quản lý công việc\" não foi encontrado. Escolha uma vez o arquivo do programa (QuanLyCongViec_App….exe)."
   ja: "「Quản lý công việc」が見つかりません。プログラム ファイル (QuanLyCongViec_App….exe) を一度選んでください。"
   vi: "Không tìm thấy \"Quản lý công việc\". Hãy chọn file chương trình (QuanLyCongViec_App….exe) một lần."
+browser.photos_missing:
+  en: "\"Kho Ảnh\" wasn't found. Pick its program file (KhoAnh.exe) once."
+  zh-TW: "找不到「Kho Ảnh」。請選擇一次它的程式檔 (KhoAnh.exe)。"
+  zh-CN: "找不到“Kho Ảnh”。请选择一次它的程序文件 (KhoAnh.exe)。"
+  de: "„Kho Ảnh“ wurde nicht gefunden. Wählen Sie einmal die Programmdatei (KhoAnh.exe)."
+  es: "No se encontró «Kho Ảnh». Elija una vez su archivo de programa (KhoAnh.exe)."
+  pt-BR: "\"Kho Ảnh\" não foi encontrado. Escolha uma vez o arquivo do programa (KhoAnh.exe)."
+  ja: "「Kho Ảnh」が見つかりません。プログラム ファイル (KhoAnh.exe) を一度選んでください。"
+  vi: "Không tìm thấy \"Kho Ảnh\". Hãy chọn file chương trình (KhoAnh.exe) một lần."
 browser.tasks_pick:
   en: "Pick the program file…"
   zh-TW: "選擇程式檔…"
