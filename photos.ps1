@@ -74,7 +74,7 @@ Get-Process SH*, mspaint, SystemSettings -ErrorAction SilentlyContinue | Stop-Pr
 Remove-Item $h -Force -ErrorAction SilentlyContinue
 $dir = "$env:APPDATA\SH"; New-Item -ItemType Directory -Force $dir | Out-Null
 $settings = @{ start_location = 'last_session'; onboarding_done = $true; onboarding_offered = $true; whats_new_auto = $false; update_auto = $false; open_folders_in_arke = $false; welcome_seen = $true; confirm_close_tabs = $false; tab_layout = 'horizontal' }
-$session = @{ session_windows = @(@{ active = 2; place = @{ x = 40; y = 30; width = 940; height = 690; maximized = $false }; tabs = @(@{ panes = @('C:\Windows'); active_pane = 0; ratio = 0.5 }, @{ panes = @('C:\Windows'); active_pane = 0; ratio = 0.5; page = 'brave' }, @{ panes = @('C:\Windows'); active_pane = 0; ratio = 0.5; page = 'photos' })) }) }
+$session = @{ session_windows = @(@{ active = 2; place = @{ x = 40; y = 30; width = 940; height = 690; maximized = $false }; tabs = @(@{ panes = @('C:\Windows'); active_pane = 0; ratio = 0.5 }, @{ panes = @('C:\Windows'); active_pane = 0; ratio = 0.5; page = 'brave' }, @{ panes = @('C:\Windows'); active_pane = 0; ratio = 0.5; page = 'photos' }) }) }
 [IO.File]::WriteAllText("$dir\settings.json", ($settings | ConvertTo-Json -Depth 8)); [IO.File]::WriteAllText("$dir\session.json", ($session | ConvertTo-Json -Depth 8))
 
 function Server { @(Get-CimInstance Win32_Process -Filter "Name='KhoAnh.exe'") }
