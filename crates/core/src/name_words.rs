@@ -201,6 +201,13 @@ mod tests {
     }
 
     #[test]
+    fn vietnamese_words_typed_without_accents_are_marked() {
+        assert_eq!(marked("ban ve", "Bản vẽ điện.pdf"), "Bản|vẽ");
+        assert_eq!(marked("dien", "Bản vẽ ĐIỆN.pdf"), "ĐIỆN");
+        assert_eq!(marked("bàn", "Bản vẽ.pdf"), "");
+    }
+
+    #[test]
     fn words_are_marked_wherever_the_name_has_them() {
         for (text, name, want) in [
             ("report", "Report of the reports.txt", "Report|report"),

@@ -737,3 +737,25 @@ fn umlaut() {
         .match_list(paths, &mut matcher);
     assert_eq!(matches.len(), 2);
 }
+
+/// Every Vietnamese letter, lower and upper case, is its letter without accents (Arke).
+#[test]
+fn vietnamese_letters_lose_their_accents() {
+    for (plain, accented) in [
+        ('a', "àáãảạăằắẵẳặâầấẫẩậ"),
+        ('d', "đ"),
+        ('e', "èéẽẻẹêềếễểệ"),
+        ('i', "ìíĩỉị"),
+        ('o', "òóõỏọôồốỗổộơờớỡởợ"),
+        ('u', "ùúũủụưừứữửự"),
+        ('y', "ỳýỹỷỵ"),
+    ] {
+        for c in accented.chars() {
+            assert_eq!(crate::chars::normalize(c), plain, "{c}");
+            for upper in c.to_uppercase() {
+                let want = plain.to_ascii_uppercase();
+                assert_eq!(crate::chars::normalize(upper), want, "{upper}");
+            }
+        }
+    }
+}

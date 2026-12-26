@@ -1,6 +1,6 @@
 use std::mem::transmute;
 
-const DATA1: [(char, char); 277] = [
+const DATA1: [(char, char); 283] = [
     ('\u{00C0}', 'A'), //  WITH GRAVE, LATIN CAPITAL LETTER
     ('\u{00C1}', 'A'), //  WITH ACUTE, LATIN CAPITAL LETTER
     ('\u{00C2}', 'A'), //  WITH CIRCUMFLEX, LATIN CAPITAL LETTER
@@ -58,6 +58,7 @@ const DATA1: [(char, char); 277] = [
     ('\u{00FD}', 'y'), //  WITH ACUTE, LATIN SMALL LETTER
     ('\u{00FF}', 'y'), //  WITH DIAERESIS, LATIN SMALL LETTER
     ('\u{0101}', 'a'), //  WITH MACRON, LATIN SMALL LETTER
+    ('\u{0102}', 'A'), //  LATIN CAPITAL LETTER A WITH BREVE (Arke)
     ('\u{0103}', 'a'), //  WITH BREVE, LATIN SMALL LETTER
     ('\u{0105}', 'a'), //  WITH OGONEK, LATIN SMALL LETTER
     ('\u{0107}', 'c'), //  WITH ACUTE, LATIN SMALL LETTER
@@ -65,6 +66,7 @@ const DATA1: [(char, char); 277] = [
     ('\u{010B}', 'c'), //  WITH DOT ABOVE, LATIN SMALL LETTER
     ('\u{010D}', 'c'), //  WITH CARON, LATIN SMALL LETTER
     ('\u{010F}', 'd'), //  WITH CARON, LATIN SMALL LETTER
+    ('\u{0110}', 'D'), //  LATIN CAPITAL LETTER D WITH STROKE (Arke)
     ('\u{0111}', 'd'), //  WITH STROKE, LATIN SMALL LETTER
     ('\u{0113}', 'e'), //  WITH MACRON, LATIN SMALL LETTER
     ('\u{0115}', 'e'), //  WITH BREVE, LATIN SMALL LETTER
@@ -77,6 +79,7 @@ const DATA1: [(char, char); 277] = [
     ('\u{0123}', 'g'), //  WITH CEDILLA, LATIN SMALL LETTER
     ('\u{0125}', 'h'), //  WITH CIRCUMFLEX, LATIN SMALL LETTER
     ('\u{0127}', 'h'), //  WITH STROKE, LATIN SMALL LETTER
+    ('\u{0128}', 'I'), //  LATIN CAPITAL LETTER I WITH TILDE (Arke)
     ('\u{0129}', 'i'), //  WITH TILDE, LATIN SMALL LETTER
     ('\u{012B}', 'i'), //  WITH MACRON, LATIN SMALL LETTER
     ('\u{012D}', 'i'), //  WITH BREVE, LATIN SMALL LETTER
@@ -106,6 +109,7 @@ const DATA1: [(char, char); 277] = [
     ('\u{0163}', 't'), //  WITH CEDILLA, LATIN SMALL LETTER
     ('\u{0165}', 't'), //  WITH CARON, LATIN SMALL LETTER
     ('\u{0167}', 't'), //  WITH STROKE, LATIN SMALL LETTER
+    ('\u{0168}', 'U'), //  LATIN CAPITAL LETTER U WITH TILDE (Arke)
     ('\u{0169}', 'u'), //  WITH TILDE, LATIN SMALL LETTER
     ('\u{016B}', 'u'), //  WITH MACRON, LATIN SMALL LETTER
     ('\u{016D}', 'u'), //  WITH BREVE, LATIN SMALL LETTER
@@ -138,11 +142,13 @@ const DATA1: [(char, char); 277] = [
     ('\u{019D}', 'N'), //  WITH LEFT HOOK, LATIN CAPITAL LETTER
     ('\u{019E}', 'n'), //  WITH LONG RIGHT LEG, LATIN SMALL LETTER
     ('\u{019F}', 'O'), //  WITH MIDDLE TILDE, LATIN CAPITAL LETTER
+    ('\u{01A0}', 'O'), //  LATIN CAPITAL LETTER O WITH HORN (Arke)
     ('\u{01A1}', 'o'), //  WITH HORN, LATIN SMALL LETTER
     ('\u{01A5}', 'p'), //  WITH HOOK, LATIN SMALL LETTER
     ('\u{01AB}', 't'), //  WITH PALATAL HOOK, LATIN SMALL LETTER
     ('\u{01AD}', 't'), //  WITH HOOK, LATIN SMALL LETTER
     ('\u{01AE}', 'T'), //  WITH RETROFLEX HOOK, LATIN CAPITAL LETTER
+    ('\u{01AF}', 'U'), //  LATIN CAPITAL LETTER U WITH HORN (Arke)
     ('\u{01B0}', 'u'), //  WITH HORN, LATIN SMALL LETTER
     ('\u{01B2}', 'V'), //  WITH HOOK, LATIN CAPITAL LETTER
     ('\u{01B4}', 'y'), //  WITH HOOK, LATIN SMALL LETTER
@@ -280,7 +286,7 @@ const DATA1: [(char, char); 277] = [
     ('\u{036F}', 'x'), // , COMBINING LATIN SMALL LETTER
 ];
 
-const DATA2: [(char, char); 167] = [
+const DATA2: [(char, char); 189] = [
     ('\u{1D00}', 'A'), // , LATIN LETTER SMALL CAPITAL
     ('\u{1D03}', 'B'), // , LATIN LETTER SMALL CAPITAL BARRED
     ('\u{1D04}', 'C'), // , LATIN LETTER SMALL CAPITAL
@@ -337,7 +343,8 @@ const DATA2: [(char, char); 167] = [
     ('\u{1E31}', 'k'), //  WITH ACUTE, LATIN SMALL LETTER
     ('\u{1E33}', 'k'), //  WITH DOT BELOW, LATIN SMALL LETTER
     ('\u{1E35}', 'k'), //  WITH LINE BELOW, LATIN SMALL LETTER
-    ('\u{1E37}', 'l'), //  WITH DOT BELOW, LATIN SMALL LETTER    ('\u{1E3B}', 'l'), //  WITH LINE BELOW, LATIN SMALL LETTER
+    ('\u{1E37}', 'l'), //  WITH DOT BELOW, LATIN SMALL LETTER
+    ('\u{1E3B}', 'l'), //  WITH LINE BELOW, LATIN SMALL LETTER
     ('\u{1E3D}', 'l'), //  WITH CIRCUMFLEX BELOW, LATIN SMALL LETTER
     ('\u{1E3F}', 'm'), //  WITH ACUTE, LATIN SMALL LETTER
     ('\u{1E41}', 'm'), //  WITH DOT ABOVE, LATIN SMALL LETTER
@@ -347,7 +354,8 @@ const DATA2: [(char, char); 167] = [
     ('\u{1E49}', 'n'), //  WITH LINE BELOW, LATIN SMALL LETTER
     ('\u{1E4B}', 'n'), //  WITH CIRCUMFLEX BELOW, LATIN SMALL LETTER
     ('\u{1E55}', 'p'), //  WITH ACUTE, LATIN SMALL LETTER
-    ('\u{1E57}', 'p'), //  WITH DOT ABOVE, LATIN SMALL LETTER    ('\u{1E59}', 'r'), //  WITH DOT ABOVE, LATIN SMALL LETTER
+    ('\u{1E57}', 'p'), //  WITH DOT ABOVE, LATIN SMALL LETTER
+    ('\u{1E59}', 'r'), //  WITH DOT ABOVE, LATIN SMALL LETTER
     ('\u{1E5B}', 'r'), //  WITH DOT BELOW, LATIN SMALL LETTER
     ('\u{1E5F}', 'r'), //  WITH LINE BELOW, LATIN SMALL LETTER
     ('\u{1E61}', 's'), //  WITH DOT ABOVE, LATIN SMALL LETTER
@@ -357,17 +365,20 @@ const DATA2: [(char, char); 167] = [
     ('\u{1E6F}', 't'), //  WITH LINE BELOW, LATIN SMALL LETTER
     ('\u{1E71}', 't'), //  WITH CIRCUMFLEX BELOW, LATIN SMALL LETTER
     ('\u{1E73}', 'u'), //  WITH DIAERESIS BELOW, LATIN SMALL LETTER
-    ('\u{1E75}', 'u'), //  WITH TILDE BELOW, LATIN SMALL LETTER    ('\u{1E77}', 'u'), //  WITH CIRCUMFLEX BELOW, LATIN SMALL LETTER
+    ('\u{1E75}', 'u'), //  WITH TILDE BELOW, LATIN SMALL LETTER
+    ('\u{1E77}', 'u'), //  WITH CIRCUMFLEX BELOW, LATIN SMALL LETTER
     ('\u{1E7D}', 'v'), //  WITH TILDE, LATIN SMALL LETTER
     ('\u{1E7F}', 'v'), //  WITH DOT BELOW, LATIN SMALL LETTER
     ('\u{1E81}', 'w'), //  WITH GRAVE, LATIN SMALL LETTER
     ('\u{1E83}', 'w'), //  WITH ACUTE, LATIN SMALL LETTER
-    ('\u{1E85}', 'w'), //  WITH DIAERESIS, LATIN SMALL LETTER    ('\u{1E87}', 'w'), //  WITH DOT ABOVE, LATIN SMALL LETTER
+    ('\u{1E85}', 'w'), //  WITH DIAERESIS, LATIN SMALL LETTER
+    ('\u{1E87}', 'w'), //  WITH DOT ABOVE, LATIN SMALL LETTER
     ('\u{1E89}', 'w'), //  WITH DOT BELOW, LATIN SMALL LETTER
     ('\u{1E8B}', 'x'), //  WITH DOT ABOVE, LATIN SMALL LETTER
     ('\u{1E8D}', 'x'), //  WITH DIAERESIS, LATIN SMALL LETTER
     ('\u{1E8F}', 'y'), //  WITH DOT ABOVE, LATIN SMALL LETTER
-    ('\u{1E91}', 'z'), //  WITH CIRCUMFLEX, LATIN SMALL LETTER    ('\u{1E93}', 'z'), //  WITH DOT BELOW, LATIN SMALL LETTER
+    ('\u{1E91}', 'z'), //  WITH CIRCUMFLEX, LATIN SMALL LETTER
+    ('\u{1E93}', 'z'), //  WITH DOT BELOW, LATIN SMALL LETTER
     ('\u{1E95}', 'z'), //  WITH LINE BELOW, LATIN SMALL LETTER
     ('\u{1E96}', 'h'), //  WITH LINE BELOW, LATIN SMALL LETTER
     ('\u{1E97}', 't'), //  WITH DIAERESIS, LATIN SMALL LETTER
@@ -375,19 +386,10 @@ const DATA2: [(char, char); 167] = [
     ('\u{1E99}', 'y'), //  WITH RING ABOVE, LATIN SMALL LETTER
     ('\u{1E9A}', 'a'), //  WITH RIGHT HALF RING, LATIN SMALL LETTER
     ('\u{1E9B}', 's'), //  WITH DOT ABOVE, LATIN SMALL LETTER LONG
+    ('\u{1EA0}', 'A'), //  LATIN CAPITAL LETTER A WITH DOT BELOW (Arke)
     ('\u{1EA1}', 'a'), //  WITH DOT BELOW, LATIN SMALL LETTER
+    ('\u{1EA2}', 'A'), //  LATIN CAPITAL LETTER A WITH HOOK ABOVE (Arke)
     ('\u{1EA3}', 'a'), //  WITH HOOK ABOVE, LATIN SMALL LETTER
-    ('\u{1EB9}', 'e'), //  WITH DOT BELOW, LATIN SMALL LETTER    ('\u{1EBB}', 'e'), //  WITH HOOK ABOVE, LATIN SMALL LETTER
-    ('\u{1EBD}', 'e'), //  WITH TILDE, LATIN SMALL LETTER
-    ('\u{1EC9}', 'i'), //  WITH HOOK ABOVE, LATIN SMALL LETTER
-    ('\u{1ECB}', 'i'), //  WITH DOT BELOW, LATIN SMALL LETTER
-    ('\u{1ECD}', 'o'), //  WITH DOT BELOW, LATIN SMALL LETTER
-    ('\u{1ECF}', 'o'), //  WITH HOOK ABOVE, LATIN SMALL LETTER
-    ('\u{1EE5}', 'u'), //  WITH DOT BELOW, LATIN SMALL LETTER
-    ('\u{1EE7}', 'u'), //  WITH HOOK ABOVE, LATIN SMALL LETTER
-    ('\u{1EF3}', 'y'), //  WITH GRAVE, LATIN SMALL LETTER
-    ('\u{1EF5}', 'y'), //  WITH DOT BELOW, LATIN SMALL LETTER
-    ('\u{1EF7}', 'y'), //  WITH HOOK ABOVE, LATIN SMALL LETTER    ('\u{1EF9}', 'y'), //  WITH TILDE, LATIN SMALL LETTER
     ('\u{1ea4}', 'A'),
     ('\u{1ea5}', 'a'),
     ('\u{1ea6}', 'A'),
@@ -408,6 +410,12 @@ const DATA2: [(char, char); 167] = [
     ('\u{1eb5}', 'a'),
     ('\u{1eb6}', 'A'),
     ('\u{1eb7}', 'a'),
+    ('\u{1EB8}', 'E'), //  LATIN CAPITAL LETTER E WITH DOT BELOW (Arke)
+    ('\u{1EB9}', 'e'), //  WITH DOT BELOW, LATIN SMALL LETTER
+    ('\u{1EBA}', 'E'), //  LATIN CAPITAL LETTER E WITH HOOK ABOVE (Arke)
+    ('\u{1EBB}', 'e'), //  WITH HOOK ABOVE, LATIN SMALL LETTER
+    ('\u{1EBC}', 'E'), //  LATIN CAPITAL LETTER E WITH TILDE (Arke)
+    ('\u{1EBD}', 'e'), //  WITH TILDE, LATIN SMALL LETTER
     ('\u{1ebe}', 'E'),
     ('\u{1ebf}', 'e'),
     ('\u{1ec0}', 'E'),
@@ -418,6 +426,14 @@ const DATA2: [(char, char); 167] = [
     ('\u{1ec5}', 'e'),
     ('\u{1ec6}', 'E'),
     ('\u{1ec7}', 'e'),
+    ('\u{1EC8}', 'I'), //  LATIN CAPITAL LETTER I WITH HOOK ABOVE (Arke)
+    ('\u{1EC9}', 'i'), //  WITH HOOK ABOVE, LATIN SMALL LETTER
+    ('\u{1ECA}', 'I'), //  LATIN CAPITAL LETTER I WITH DOT BELOW (Arke)
+    ('\u{1ECB}', 'i'), //  WITH DOT BELOW, LATIN SMALL LETTER
+    ('\u{1ECC}', 'O'), //  LATIN CAPITAL LETTER O WITH DOT BELOW (Arke)
+    ('\u{1ECD}', 'o'), //  WITH DOT BELOW, LATIN SMALL LETTER
+    ('\u{1ECE}', 'O'), //  LATIN CAPITAL LETTER O WITH HOOK ABOVE (Arke)
+    ('\u{1ECF}', 'o'), //  WITH HOOK ABOVE, LATIN SMALL LETTER
     ('\u{1ed0}', 'O'),
     ('\u{1ed1}', 'o'),
     ('\u{1ed2}', 'O'),
@@ -438,6 +454,10 @@ const DATA2: [(char, char); 167] = [
     ('\u{1ee1}', 'o'),
     ('\u{1ee2}', 'O'),
     ('\u{1ee3}', 'o'),
+    ('\u{1EE4}', 'U'), //  LATIN CAPITAL LETTER U WITH DOT BELOW (Arke)
+    ('\u{1EE5}', 'u'), //  WITH DOT BELOW, LATIN SMALL LETTER
+    ('\u{1EE6}', 'U'), //  LATIN CAPITAL LETTER U WITH HOOK ABOVE (Arke)
+    ('\u{1EE7}', 'u'), //  WITH HOOK ABOVE, LATIN SMALL LETTER
     ('\u{1ee8}', 'U'),
     ('\u{1ee9}', 'u'),
     ('\u{1eea}', 'U'),
@@ -448,6 +468,14 @@ const DATA2: [(char, char); 167] = [
     ('\u{1eef}', 'u'),
     ('\u{1ef0}', 'U'),
     ('\u{1ef1}', 'u'),
+    ('\u{1EF2}', 'Y'), //  LATIN CAPITAL LETTER Y WITH GRAVE (Arke)
+    ('\u{1EF3}', 'y'), //  WITH GRAVE, LATIN SMALL LETTER
+    ('\u{1EF4}', 'Y'), //  LATIN CAPITAL LETTER Y WITH DOT BELOW (Arke)
+    ('\u{1EF5}', 'y'), //  WITH DOT BELOW, LATIN SMALL LETTER
+    ('\u{1EF6}', 'Y'), //  LATIN CAPITAL LETTER Y WITH HOOK ABOVE (Arke)
+    ('\u{1EF7}', 'y'), //  WITH HOOK ABOVE, LATIN SMALL LETTER
+    ('\u{1EF8}', 'Y'), //  LATIN CAPITAL LETTER Y WITH TILDE (Arke)
+    ('\u{1EF9}', 'y'), //  WITH TILDE, LATIN SMALL LETTER
 ];
 
 const DATA3: [(char, char); 9] = [
@@ -475,7 +503,9 @@ const fn generate_table<const LEN: usize>(sparse_data: &[(char, char)]) -> [char
     while i < table.len() as u32 {
         let key = unsafe { transmute(start + i) };
         if sparse_data[j].0 == key {
-            table[i as usize] = DATA1[j].1;
+            // Arke: upstream read `DATA1` here for all three tables, so the letters of the other two
+            // (the Vietnamese ế, ợ, ự...) became some other letter and were never found without accents.
+            table[i as usize] = sparse_data[j].1;
             j += 1;
         } else {
             //identity

@@ -984,6 +984,10 @@ The matcher of nucleo (MPL-2.0), unchanged except for:
   letter (`1080p`) was looked for byte by byte, case and all, and not at the very end of the
   haystack, so it missed `1080P.mkv`. Every needle that doesn't start with a letter now goes by its
   first char, as one with a single such char did. (#1364)
+- `src/chars/normalize.rs`: the letters of the second and third table took their plain letter from
+  the first, so `ế`, `ợ` and most other Vietnamese letters became some other letter, and `ban ve`
+  didn't find `Bản vẽ.pdf`. Each table now has its own. The Vietnamese capitals it left out (`Đ`,
+  `Ơ`, `Ư`, `Ạ`...) are added.
 
 Offer both upstream; drop this copy once a release has them. Only `src`, `Cargo.toml`, `LICENSE` and
 `README.md` are kept. Not kept by `cargo xtask gpui-patches`: compare the copy with the crates.io

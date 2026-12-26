@@ -109,6 +109,9 @@ enum Prefilter {
     Unfiltered,
     /// ASCII case-insensitive (SIMD prefilters inside the automaton).
     Ascii(Box<AhoCorasick>),
+    /// The same for a needle typed without accents: a line with letters outside ASCII is a
+    /// candidate too, since they may be the needle's with an accent.
+    Plain(Box<AhoCorasick>),
     /// Exact bytes: the needle has no letter whose case could differ.
     Literal(Box<memmem::Finder<'static>>),
 }
@@ -123,7 +126,13 @@ impl Prefilter {
             return AhoCorasick::builder()
                 .ascii_case_insensitive(true)
                 .build([needle])
-                .map_or(Self::Unfiltered, |ac| Self::Ascii(Box::new(ac)));
+                .map_or(Self::Unfiltered, |ac| {
+                    if needle.is_ascii() {
+                        Self::Plain(Box::new(ac))
+                    } else {
+                        Self::Ascii(Box::new(ac))
+                    }
+                });
         }
         Self::Literal(Box::new(
             memmem::Finder::new(needle.as_bytes()).into_owned(),
@@ -135,6 +144,13 @@ impl Prefilter {
         match self {
             Self::Unfiltered => (!hay.is_empty()).then_some(0),
             Self::Ascii(ac) => ac.find(hay).map(|m| m.start()),
+            Self::Plain(ac) => {
+                // Only looked for up to the first such letter, so a block is gone over once.
+                let other = hay.iter().position(|b| !b.is_ascii());
+                ac.find(&hay[..other.unwrap_or(hay.len())])
+                    .map(|m| m.start())
+                    .or(other)
+            }
             Self::Literal(finder) => finder.find(hay),
         }
     }
@@ -155,7 +171,8 @@ fn uncased_or_plain_ascii(c: char) -> bool {
         && !('\u{300}'..='\u{36F}').contains(&c)
 }
 
-/// Case-insensitive text to find.
+/// Case-insensitive text to find. Typed without accents it is found with any (`ban ve` in
+/// "Bản vẽ"), as names are; typed with one, only as typed.
 #[derive(Clone, Debug)]
 pub struct ContentMatcher {
     /// Lowercase needle.
@@ -268,11 +285,16 @@ impl ContentMatcher {
     fn match_line(&self, line: &str) -> Option<String> {
         let at_char = if self.needle.is_ascii() {
             let needle = self.needle.as_bytes();
-            let at = line
-                .as_bytes()
-                .windows(needle.len())
-                .position(|w| w.eq_ignore_ascii_case(needle))?;
-            line[..at].chars().count()
+            if line.is_ascii() {
+                line.as_bytes()
+                    .windows(needle.len())
+                    .position(|w| w.eq_ignore_ascii_case(needle))?
+            } else {
+                // One byte a letter: its ASCII letter without the accent, or none.
+                let plain: Vec<u8> = letters(line).map(|(_, c)| plain_letter(c)).collect();
+                let at = memmem::find(&plain, needle)?;
+                letters(line).nth(at)?.0
+            }
         } else {
             let lower = line.to_lowercase();
             let at = lower.find(&self.needle)?;
@@ -281,6 +303,25 @@ impl ContentMatcher {
         };
         Some(snippet(line, at_char))
     }
+}
+
+/// The chars of `line` with their places, without the accents written as chars of their own.
+fn letters(line: &str) -> impl Iterator<Item = (usize, char)> + '_ {
+    line.chars()
+        .enumerate()
+        .filter(|(_, c)| !('\u{300}'..='\u{36F}').contains(c))
+}
+
+/// The lowercase ASCII letter `c` is without its accent; `0xFF`, which no text has, for a char
+/// that is none.
+fn plain_letter(c: char) -> u8 {
+    u8::try_from(nucleo::chars::normalize(c)).map_or(0xFF, |b| {
+        if b.is_ascii() {
+            b.to_ascii_lowercase()
+        } else {
+            0xFF
+        }
+    })
 }
 
 /// Fills `buf` as far as the stream allows (short reads are normal for pipes and network files).
@@ -440,7 +481,8 @@ impl<'a> Lines<'a> {
             if let Some(hit) = self.matcher.match_line(&self.carry) {
                 return Some(hit);
             }
-            let keep = self.matcher.needle.len() * 4;
+            // A letter with two accents of their own (ế as e, ̂, ́) takes 5 bytes.
+            let keep = self.matcher.needle.len() * 5;
             let mut cut = self.carry.len().saturating_sub(keep);
             while !self.carry.is_char_boundary(cut) {
                 cut -= 1;
@@ -592,6 +634,28 @@ mod tests {
     }
 
     #[test]
+    fn text_typed_without_accents_is_found_with_them() {
+        let dir = TempDir::new("accents");
+        let body = "Dự án: nhà ở\nBản vẽ kết cấu – ĐƯỜNG ống nước\nban be\n";
+        let nfc = dir.file("nfc.txt", body.as_bytes());
+        let nfd = dir.file(
+            "nfd.txt",
+            "x\nBa\u{309}n ve\u{303} ke\u{302}\u{301}t ca\u{302}\u{301}u\n".as_bytes(),
+        );
+        for text in ["ban ve ket cau", "KET CAU", "duong ong nuoc", "bản vẽ"] {
+            assert_eq!(
+                find(text, &nfc).as_deref(),
+                Some("Bản vẽ kết cấu – ĐƯỜNG ống nước"),
+                "{text}"
+            );
+        }
+        assert!(find("ket cau", &nfd).is_some());
+        assert_eq!(find("bàn vẽ", &nfc), None, "an accent typed is kept to");
+        assert_eq!(find("ban be", &nfc).as_deref(), Some("ban be"));
+        assert_eq!(find("ban ghe", &nfc), None);
+    }
+
+    #[test]
     fn binary_files_are_skipped() {
         let dir = TempDir::new("bin");
         let mut bytes = b"MZ needle".to_vec();
@@ -666,7 +730,7 @@ mod tests {
                 if let Some(hit) = matcher.match_line(&carry) {
                     return Some(hit);
                 }
-                let mut cut = carry.len().saturating_sub(matcher.needle.len() * 4);
+                let mut cut = carry.len().saturating_sub(matcher.needle.len() * 5);
                 while !carry.is_char_boundary(cut) {
                     cut -= 1;
                 }
@@ -852,8 +916,8 @@ mod tests {
             assert_same("k發", "\u{212A}發 here\n".as_bytes()).as_deref(),
             Some("\u{212A}發 here")
         );
-        // Lowercase "İ" is "i" plus a combining dot: plain "istanbul" never matched it.
-        assert!(assert_same("istanbul", "İSTANBUL\n".as_bytes()).is_none());
+        // Typed without accents, so found with them.
+        assert!(assert_same("istanbul", "İSTANBUL\n".as_bytes()).is_some());
         assert!(assert_same("i\u{307}stanbul", "İSTANBUL\n".as_bytes()).is_some());
         assert!(assert_same("ägypten", "ÄGYPTEN\n".as_bytes()).is_some());
         // These can use the plain byte search.
@@ -863,7 +927,7 @@ mod tests {
         ));
         assert!(matches!(
             ContentMatcher::new("Needle").unwrap().prefilter,
-            Prefilter::Ascii(_)
+            Prefilter::Plain(_)
         ));
         assert!(matches!(
             ContentMatcher::new("ägypten").unwrap().prefilter,

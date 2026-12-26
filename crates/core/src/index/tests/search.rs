@@ -479,6 +479,61 @@ fn text_at_the_end_of_a_non_ascii_name_matches_exactly() {
     }
 }
 
+/// A Vietnamese name is found by its words typed without accents, in any order; a word typed
+/// with one keeps to it.
+#[test]
+fn vietnamese_names_are_found_without_accents() {
+    let mut matcher = Matcher::default();
+    let mut buf = Vec::new();
+    let mut found = |text: &str, name: &str, names| {
+        name_pattern(text, names)
+            .score(Utf32Str::new(name, &mut buf), &mut matcher)
+            .is_some()
+    };
+    let name = "DA2026067 - Bản vẽ kết cấu ĐƯỜNG ống trục 35.pdf";
+    for names in [NameMatch::Any, NameMatch::Similar, NameMatch::Exact] {
+        for text in ["ban ve", "ket cau", "duong ong", "truc 35 ban ve pdf", "bản ve"] {
+            assert!(found(text, name, names), "{text} {names:?}");
+        }
+        for text in ["bàn", "kệt", "mat bang"] {
+            assert!(!found(text, name, names), "{text} {names:?}");
+        }
+    }
+}
+
+/// `N:\ban ve` keeps to the network drive: its letter is the folder part, looked for in the path.
+#[test]
+#[cfg_attr(not(windows), ignore = "written with Windows paths")]
+fn a_drive_letter_before_the_name_keeps_to_that_drive() {
+    let fs = FakeFs::new();
+    fs.insert_dir(r"C:\", vec![file("Bản vẽ nháp.pdf")]);
+    fs.insert_dir(r"N:\", vec![dir("Dự án")]);
+    fs.insert_dir(r"N:\Dự án", vec![file("Bản vẽ điện.pdf"), file("Hợp đồng.docx")]);
+    let index = Index::build(
+        fs.as_ref(),
+        &[PathBuf::from(r"C:\"), PathBuf::from(r"N:\")],
+        2,
+        &AtomicBool::new(false),
+        &BuildProgress::default(),
+        &|| {},
+        false,
+    );
+    let found = |text: &str| {
+        paths(&index.find(
+            &Query {
+                names: NameMatch::Exact,
+                ..q(text)
+            },
+            50,
+            false,
+            2,
+        ))
+    };
+    assert_eq!(found("ban ve").len(), 2);
+    assert_eq!(found(r"N:\ban ve"), [r"N:\Dự án\Bản vẽ điện.pdf"]);
+    assert_eq!(found(r"du an\hop dong"), [r"N:\Dự án\Hợp đồng.docx"]);
+}
+
 /// #1648 in the index: the same names, found as typed.
 #[test]
 #[cfg_attr(not(windows), ignore = "written with Windows paths")]
