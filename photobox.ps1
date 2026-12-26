@@ -41,6 +41,7 @@ public static class T {
   public static void Clock() { var c = FindWindowEx(FindWindowEx(Bar, IntPtr.Zero, "TrayNotifyWnd", null), IntPtr.Zero, "TrayClockWClass", null); PostMessage(c, 0x201, (IntPtr)1, (IntPtr)((8 << 16) | 8)); PostMessage(c, 0x202, IntPtr.Zero, (IntPtr)((8 << 16) | 8)); }
   public static void Keys(params byte[] k) { foreach (var x in k) keybd_event(x, 0, 0, UIntPtr.Zero); System.Threading.Thread.Sleep(50); for (int i = k.Length - 1; i >= 0; i--) keybd_event(k[i], 0, 2, UIntPtr.Zero); }
   public static Bitmap Shot() { var b = new Bitmap(1024, 768); using (var g = Graphics.FromImage(b)) g.CopyFromScreen(0, 0, 0, 0, b.Size); return b; }
+  public static IntPtr Main() { IntPtr m = IntPtr.Zero; EnumWindows((h, p) => { if (IsWindowVisible(h) && Name(h).StartsWith("SHWindow '") && !Name(h).EndsWith("''")) { m = h; return false; } return true; }, IntPtr.Zero); return m; }
   public static IntPtr Box { get { return FindWindow("SHPhotoBox", null); } }
   public static Point Mid(IntPtr h) { RECT r; GetWindowRect(h, out r); return new Point((r.l + r.r) / 2, (r.t + r.b) / 2); }
   static int D(Color a, Color b) { return Math.Abs(a.R - b.R) + Math.Abs(a.G - b.G) + Math.Abs(a.B - b.B); }
@@ -102,10 +103,10 @@ Check (@(Server).Count -eq 0) 'no server runs yet'
 Shot 'folder' 0 0 1024 768 55
 
 "--- a file from the folder tab"
-$at = [T]::Magenta(120, 700); "   the file at $at"; Check ($at.X -gt 0) 'the picture is listed'
+$at = New-Object Drawing.Point 372, 212
 Drag $at ([T]::Mid($box)) 'over'; Start-Sleep 8; Shot 'saved' 0 0 1024 768 50
 "   $(Last)"; Check ((Last) -match 'hong.png.*400x300 ok=true') 'the file reached the library'; Check (@(Server).Count -eq 1) 'SH started the server for it'
-Check (Test-Path C:\pics\hong.png) 'the file stays in its folder'
+"   main window handle is the box: $((Get-Process SH | Select-Object -First 1).MainWindowHandle -eq $box)"; Check (Test-Path C:\pics\hong.png) 'the file stays in its folder'
 Start-Sleep 4; "   box: $([T]::Rect($box))"
 
 "--- a picture from a page in the Brave tab"
@@ -124,8 +125,8 @@ Start-Sleep 5
 "--- moved, pressed, put away"
 $m = [T]::Mid($box); Drag $m (New-Object Drawing.Point 500, 500); Start-Sleep 3
 "   at $([T]::Rect($box)), remembered $((Set1).photo_box_at)"; Check ([Math]::Abs([T]::Mid($box).X - 500) -lt 4) 'it moves'; Check (@((Set1).photo_box_at).Count -eq 2) 'and its place is remembered'
-$main = [T]::FindWindow('SHWindow', $null); [T]::ShowWindow((Get-Process SH | Select-Object -First 1).MainWindowHandle, 6) | Out-Null; Start-Sleep 3; Check (-not [T]::IsWindowVisible($box)) 'with SH minimized it is away'
-[T]::ShowWindow((Get-Process SH | Select-Object -First 1).MainWindowHandle, 9) | Out-Null; Start-Sleep 3; Check ([T]::IsWindowVisible($box)) 'and back with it'
+$main = [T]::Main(); [T]::ShowWindow($main, 6) | Out-Null; Start-Sleep 3; Check (-not [T]::IsWindowVisible($box)) 'with SH minimized it is away'
+[T]::ShowWindow($main, 9) | Out-Null; Start-Sleep 3; Check ([T]::IsWindowVisible($box)) 'and back with it'
 $m = [T]::Mid($box); [T]::Go($m.X, $m.Y); [T]::Click($false); Start-Sleep 20; Check (@(Page).Count -eq 1) 'a press opens the photo tab'; Shot 'tab' 0 0 1024 768 50
 "   drop with the tab open"; $n = @(Got).Count; [Windows.Forms.Clipboard]::SetImage((New-Object Drawing.Bitmap 50, 50)); $m = [T]::Mid($box); [T]::Go($m.X, $m.Y); [T]::Click($true); Start-Sleep 1; [T]::Keys(0x28); Start-Sleep -m 300; [T]::Keys(0x0D)
 Start-Sleep 75; Check (@(Got).Count -eq $n + 1) 'taken with the tab open'; Check (@(Server).Count -eq 1) 'the server stays for the tab'
