@@ -82,20 +82,20 @@ function Page { @(Get-CimInstance Win32_Process -Filter "Name='brave.exe'" | Whe
 function Api($json) { ($json | & $h --api - 2>&1) -join '' }
 New-Item -ItemType Directory -Force D:\Downloads\KhoAnh | Out-Null; Copy-Item standin\KhoAnh.exe D:\Downloads\KhoAnh\KhoAnh.exe
 Start-Process $Exe; Start-Sleep 60
-$sv = Server; "   server: $($sv.CommandLine)"; Check ($sv.Count -eq 1 -and $sv[0].CommandLine -match 'no-open') 'found in D:\Downloads\KhoAnh and its server started once'
-$pg = Page; Check ($pg.Count -eq 1) "its page is open ($($pg.CommandLine))"
+$sv = @(Server); "   server: $($sv.CommandLine)"; Check ($sv.Count -eq 1 -and $sv[0].CommandLine -match 'no-open') 'found in D:\Downloads\KhoAnh and its server started once'
+$pg = @(Page); Check ($pg.Count -eq 1) "its page is open ($($pg.CommandLine))"
 Shot 'photos' 0 0 1024 768 60
 $set = Get-Content "$dir\settings.json" -Raw | ConvertFrom-Json; Check ($set.photos_exe -match 'KhoAnh') "remembered: $($set.photos_exe)"
 "   prev: $(Api '{"v":1,"cmd":"run","id":"prev_tab"}')"; Start-Sleep 4; Shot 'brave' 0 0 1024 768 45
 Api '{"v":1,"cmd":"run","id":"next_tab"}' | Out-Null; Start-Sleep 4; Shot 'again' 0 0 1024 768 45
 "   close: $(Api '{"v":1,"cmd":"run","id":"close_tab"}')"; Start-Sleep 12
-Check ((Page).Count -eq 0) 'closing the tab closes the page'; Check ((Server).Count -eq 0) 'and ends the server'
+Check (@(Page).Count -eq 0) 'closing the tab closes the page'; Check (@(Server).Count -eq 0) 'and ends the server'
 Check (@(Get-CimInstance Win32_Process -Filter "Name='brave.exe'").Count -gt 0) 'the Brave tab stays'
 Shot 'closed' 0 0 1024 768 45
 Start-Process $h -ArgumentList '--quit' -Wait; Start-Sleep 4
 [IO.File]::WriteAllText("$dir\session.json", ($session | ConvertTo-Json -Depth 8)); Start-Process $h; Start-Sleep 45
-Check ((Server).Count -eq 1 -and (Page).Count -eq 1) 'opened again'
+Check (@(Server).Count -eq 1 -and @(Page).Count -eq 1) 'opened again'
 Start-Process $h -ArgumentList '--quit' -Wait; Start-Sleep 8
-Check ((Server).Count -eq 0) 'quitting SH ends the server'; Check ((Page).Count -eq 0) 'and the page'
+Check (@(Server).Count -eq 0) 'quitting SH ends the server'; Check (@(Page).Count -eq 0) 'and the page'
 Select-String "$env:LOCALAPPDATA\SH\sh.log" -Pattern 'did not start|panic|\[crash\]' | Select-Object -First 5 | ForEach-Object Line
 "failed: $script:bad"
