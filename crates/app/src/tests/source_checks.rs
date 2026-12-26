@@ -1717,6 +1717,10 @@ fn shared_state_is_listed() {
 /// refreshed anyway. Keys are `path Type`.
 const NOT_DRAWN: &[(&str, &str)] = &[
     (
+        "photo_box.rs Started",
+        "SH: only that the box was started; it is a window of its own",
+    ),
+    (
         "sys_strip.rs StripGlobal",
         "SH: the one title bar strip, a view of its own; set once, and it notifies itself",
     ),

@@ -1067,6 +1067,16 @@ pub(super) static ROWS: &[Row] = &[
     .words(&["brave", "claude", "chatgpt", "zalo", "ram", "memory"])
     .windows()
     .holds(on_off!(dock_when_opened)),
+    // SH: the photo library's floating box.
+    Row::new(
+        (P::TabsWindows, G::Tabs, 70),
+        "photo-box",
+        "settings.photo_box",
+        sh::photo_box,
+    )
+    .words(&["photo", "image", "drop"])
+    .windows()
+    .holds(on_off!(photo_box)),
     Row::new(
         (P::TabsWindows, G::Windows, 10),
         "start",
@@ -1103,16 +1113,6 @@ pub(super) static ROWS: &[Row] = &[
     )
     .words(&["clock", "taskbar", "tray"])
     .holds(on_off!(title_system)),
-    // SH: the photo library's floating box.
-    Row::new(
-        (P::TabsWindows, G::Windows, 50),
-        "photo-box",
-        "settings.photo_box",
-        sh::photo_box,
-    )
-    .words(&["photo", "image", "drop"])
-    .windows()
-    .holds(on_off!(photo_box)),
     Row::new(
         (P::SidebarHome, G::Sidebar, 10),
         "sidebar-peek",
