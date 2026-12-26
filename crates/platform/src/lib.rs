@@ -31,6 +31,7 @@ pub mod memory;
 pub mod menu_handler;
 pub mod op_summary;
 pub mod paths;
+pub mod photo_add;
 pub mod shell_new;
 pub mod takeover;
 pub mod tray;

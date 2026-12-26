@@ -70,6 +70,8 @@ impl Render for Workspace {
         self.sync_browsers();
         // SH: the title bar's strip, made once for the app (`sys_strip.rs`).
         let _ = crate::sys_strip::strip(cx);
+        // SH: the photo library's floating box, once too (`photo_box.rs`).
+        crate::photo_box::start(cx);
         self.welcome_follow_navigation(cx);
         // Once the pages followed the navigation: what the tab shows now is settled.
         self.keys_follow_content(window, cx);

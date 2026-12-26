@@ -15,17 +15,23 @@ const PORT: u16 = 47831;
 const START: Duration = Duration::from_secs(20);
 
 /// The server SH started, its port, and how often it was asked for: an end put off
-/// ([`end_soon`]) is dropped when a tab asked again meanwhile.
+/// ([`end_after`]) is dropped when a tab or a drop asked again meanwhile.
 struct Server {
     child: Option<Child>,
     port: u16,
     asked: u64,
+    /// A tab shows its page.
+    tab: bool,
+    /// Drops on the floating box being sent to it ([`Borrowed`]).
+    drops: u32,
 }
 
 static SERVER: Mutex<Server> = Mutex::new(Server {
     child: None,
     port: PORT,
     asked: 0,
+    tab: false,
+    drops: 0,
 });
 
 /// Whether the photo library answers on `port`.
@@ -53,13 +59,44 @@ fn answers(port: u16) -> bool {
 /// The program can't be started, or doesn't answer in time.
 pub fn page(exe: &Path) -> std::io::Result<String> {
     let mut server = SERVER.lock().unwrap_or_else(PoisonError::into_inner);
+    let port = running(&mut server, exe)?;
+    server.tab = true;
+    Ok(format!("http://127.0.0.1:{port}/"))
+}
+
+/// The server, kept running while pictures are sent to it.
+pub struct Borrowed {
+    /// The port it answers on.
+    pub port: u16,
+}
+
+impl Drop for Borrowed {
+    fn drop(&mut self) {
+        SERVER.lock().unwrap_or_else(PoisonError::into_inner).drops -= 1;
+        // Often more pictures follow.
+        end_after(Duration::from_secs(60));
+    }
+}
+
+/// The server for a drop, started from `exe` unless one runs; no tab needs to be open. Blocking.
+///
+/// # Errors
+/// The program can't be started, or doesn't answer in time.
+pub fn borrow(exe: &Path) -> std::io::Result<Borrowed> {
+    let mut server = SERVER.lock().unwrap_or_else(PoisonError::into_inner);
+    let port = running(&mut server, exe)?;
+    server.drops += 1;
+    Ok(Borrowed { port })
+}
+
+/// The port of the server, started unless one runs.
+fn running(server: &mut Server, exe: &Path) -> std::io::Result<u16> {
     server.asked += 1;
-    let address = |port: u16| format!("http://127.0.0.1:{port}/");
     // SH's own, or one the user started: that one ends by itself once no page shows it.
     for port in [server.port, PORT] {
         if answers(port) {
             server.port = port;
-            return Ok(address(port));
+            return Ok(port);
         }
     }
     // Another program may have the port; the photo library would then take one of its own choosing.
@@ -94,18 +131,25 @@ pub fn page(exe: &Path) -> std::io::Result<String> {
         let _ = old.wait();
     }
     server.port = port;
-    Ok(address(port))
+    Ok(port)
 }
 
-/// Its tab closed: the server SH started ends a little later, unless a tab asks for it again.
+/// Its tab closed: the server SH started ends a little later, unless something asks for it again.
 pub fn end_soon() {
+    SERVER.lock().unwrap_or_else(PoisonError::into_inner).tab = false;
+    end_after(Duration::from_secs(5));
+}
+
+fn end_after(wait: Duration) {
     let asked = SERVER.lock().unwrap_or_else(PoisonError::into_inner).asked;
     let _ = std::thread::Builder::new()
         .name("photos-end".into())
         .spawn(move || {
-            std::thread::sleep(Duration::from_secs(5));
+            std::thread::sleep(wait);
             let mut server = SERVER.lock().unwrap_or_else(PoisonError::into_inner);
             if server.asked == asked
+                && !server.tab
+                && server.drops == 0
                 && let Some(mut child) = server.child.take()
             {
                 let _ = child.kill();

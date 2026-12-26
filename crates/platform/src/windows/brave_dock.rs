@@ -1479,7 +1479,9 @@ pub fn docked_at_cursor() -> bool {
         }
         GetAncestor(WindowFromPoint(at), GA_ROOT)
     };
+    // The photo library's floating box lies over SH's windows: what is let go there stays.
     DOCKED.with_borrow(|d| d.contains_key(&(root.0 as isize)))
+        || super::photo_box::is_box(root.0 as isize)
 }
 
 /// Whether the docked window still exists (the user may have closed it from inside).

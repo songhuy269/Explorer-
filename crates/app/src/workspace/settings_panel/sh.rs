@@ -50,6 +50,18 @@ pub(super) fn title_system(p: &Page<'_>, _: &mut Context<SettingsPanel>) -> AnyE
     )
 }
 
+/// The photo library's floating box, above every tab.
+pub(super) fn photo_box(p: &Page<'_>, _: &mut Context<SettingsPanel>) -> AnyElement {
+    card(
+        Icon::Image,
+        t!("settings.photo_box"),
+        Some(t!("settings.photo_box_desc")),
+        switch("photo-box", p.s.photo_box, |st| {
+            st.photo_box = !st.photo_box;
+        }),
+    )
+}
+
 /// After a drop into another program's tab (Brave): stay on that tab, or go back.
 pub(super) fn drop_out_stays(p: &Page<'_>, _: &mut Context<SettingsPanel>) -> AnyElement {
     card(

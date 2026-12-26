@@ -1111,6 +1111,10 @@ pub(crate) struct Settings {
     pub(crate) tasks_exe: Option<PathBuf>,
     /// SH: where "Kho Ảnh" runs from (found, or picked).
     pub(crate) photos_exe: Option<PathBuf>,
+    /// SH: the photo library's floating box is shown (`photo_box.rs`).
+    pub(crate) photo_box: bool,
+    /// SH: the box's left and top on the screen; `None` until it was moved.
+    pub(crate) photo_box_at: Option<(i32, i32)>,
     /// SH: web links open in a Brave tab in SH (SH picked as the browser in Windows' settings).
     pub(crate) links_in_sh: bool,
     /// SH: a restored tab's program starts when the tab is first opened, not with SH.
@@ -1462,6 +1466,8 @@ impl Default for Settings {
             taskbar_autohide_before: false,
             tasks_exe: None,
             photos_exe: None,
+            photo_box: true,
+            photo_box_at: None,
             links_in_sh: false,
             dock_when_opened: false,
             collapsed_sections: Vec::new(),

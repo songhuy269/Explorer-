@@ -45,6 +45,7 @@ pub mod optical;
 pub mod own_exe;
 pub mod packaged;
 pub mod pdf;
+pub mod photo_box;
 pub mod photos;
 pub mod picker;
 pub(crate) mod power;

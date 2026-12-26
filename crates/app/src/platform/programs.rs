@@ -1,11 +1,12 @@
 //! SH: what SH does with the desktop's other programs, under names that don't say which system:
 //! their windows docked in SH's tabs ([`dock`]), the parts of the taskbar in SH's title bar
-//! ([`desktop`]) and SH as the program web links open with ([`links`]). Only Windows has them;
+//! ([`desktop`]), SH as the program web links open with ([`links`]) and the photo library's floating
+//! box ([`photo_box`]). Only Windows has them;
 //! elsewhere the same names find nothing and do nothing.
 
 #[cfg(windows)]
 pub(crate) use imp::shortcuts;
-pub(crate) use imp::{desktop, dock, links, sh_build_of};
+pub(crate) use imp::{desktop, dock, links, photo_box, sh_build_of};
 
 /// SH is crashing: what it holds of the desktop goes back before it is gone, the programs docked in
 /// its tabs as windows of their own and the taskbar it hid.
@@ -51,6 +52,10 @@ mod imp {
         pub(crate) use arke_platform::windows::link_handler::{
             URL_ARG, open_default_apps, register,
         };
+    }
+
+    pub(crate) mod photo_box {
+        pub(crate) use arke_platform::windows::photo_box::{BoxEvent, Says, show};
     }
 }
 
@@ -219,5 +224,37 @@ mod imp {
             false
         }
         pub(crate) fn open_default_apps() {}
+    }
+
+    pub(crate) mod photo_box {
+        #[derive(Clone, Copy, Debug)]
+        #[expect(dead_code, reason = "only Windows' box has something to tell")]
+        pub(crate) enum BoxEvent {
+            Open,
+            Moved(i32, i32),
+            Hide,
+        }
+
+        #[expect(dead_code, reason = "only Windows' box says something")]
+        pub(crate) enum Says {
+            Name,
+            Drop,
+            Saving(usize, usize),
+            Done(usize, usize, usize, String),
+            NoPicture,
+            NoLibrary,
+            OldLibrary,
+            MenuOpen,
+            MenuPaste,
+            MenuHide,
+        }
+
+        pub(crate) fn show(
+            _: bool,
+            _: Option<(i32, i32)>,
+            _: fn(&Says) -> String,
+        ) -> Option<flume::Receiver<BoxEvent>> {
+            None
+        }
     }
 }

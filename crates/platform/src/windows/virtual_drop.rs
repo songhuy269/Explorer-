@@ -529,12 +529,12 @@ fn nothing_offered() -> PlatformError {
     PlatformError::VirtualNone
 }
 
-fn registered(name: PCWSTR) -> u16 {
+pub(super) fn registered(name: PCWSTR) -> u16 {
     // SAFETY: registering a format name has no preconditions.
     unsafe { RegisterClipboardFormatW(name) as u16 }
 }
 
-const fn query(format: u16, index: i32, tymed: TYMED) -> FORMATETC {
+pub(super) const fn query(format: u16, index: i32, tymed: TYMED) -> FORMATETC {
     FORMATETC {
         cfFormat: format,
         ptd: std::ptr::null_mut(),
@@ -550,27 +550,30 @@ fn read_descriptor(data: &IDataObject) -> Option<Vec<Item>> {
         (w!("FileGroupDescriptorW"), true),
         (w!("FileGroupDescriptor"), false),
     ] {
-        let format = registered(name);
-        let ask = query(format, -1, TYMED_HGLOBAL);
-        // SAFETY: `ask` lives for the call; the medium is released below.
-        let Ok(mut medium) = (unsafe { data.GetData(&raw const ask) }) else {
-            continue;
-        };
-        let bytes = if medium.tymed == TYMED_HGLOBAL.0 as u32 {
-            // SAFETY: the medium holds an HGLOBAL, as its tymed says.
-            let global = unsafe { medium.u.hGlobal };
-            // SAFETY: a valid HGLOBAL, alive until the medium is released below.
-            unsafe { global_bytes(global, None) }
-        } else {
-            None
-        };
-        // SAFETY: releases the medium GetData returned, once.
-        unsafe { ReleaseStgMedium(&raw mut medium) };
+        let bytes = bytes_of(data, registered(name));
         if let Some(bytes) = bytes {
             return Some(parse_descriptor(&bytes, wide));
         }
     }
     None
+}
+
+/// What `data` has in `format`, when it gives it as memory.
+pub(super) fn bytes_of(data: &IDataObject, format: u16) -> Option<Vec<u8>> {
+    let ask = query(format, -1, TYMED_HGLOBAL);
+    // SAFETY: `ask` lives for the call; the medium is released below.
+    let mut medium = unsafe { data.GetData(&raw const ask) }.ok()?;
+    let bytes = if medium.tymed == TYMED_HGLOBAL.0 as u32 {
+        // SAFETY: the medium holds an HGLOBAL, as its tymed says.
+        let global = unsafe { medium.u.hGlobal };
+        // SAFETY: a valid HGLOBAL, alive until the medium is released below.
+        unsafe { global_bytes(global, None) }
+    } else {
+        None
+    };
+    // SAFETY: releases the medium GetData returned, once.
+    unsafe { ReleaseStgMedium(&raw mut medium) };
+    bytes
 }
 
 /// Copies an HGLOBAL's bytes (at most `limit`).
@@ -1202,7 +1205,7 @@ fn files_listed_first(data: &IDataObject) -> bool {
 
 /// The files `data` lists on disk (`CF_HDROP`), from a source that makes them once asked
 /// ([`makes_files_later`]): the call lasts as long as the making (a download).
-fn listed_files(data: &IDataObject) -> windows::core::Result<Vec<PathBuf>> {
+pub(super) fn listed_files(data: &IDataObject) -> windows::core::Result<Vec<PathBuf>> {
     let ask = query(CF_HDROP.0, -1, TYMED_HGLOBAL);
     // SAFETY: `ask` lives for the call; the medium is released below.
     let mut medium = unsafe { data.GetData(&raw const ask) }?;

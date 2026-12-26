@@ -383,6 +383,12 @@ impl Workspace {
         self.open_brave_tab(window, cx);
     }
 
+    /// SH: the photo library's floating box was pressed (`photo_box.rs`): its tab, a new one unless
+    /// one holds it.
+    pub(crate) fn open_photos(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_dock_tab(DockApp::Photos, window, cx);
+    }
+
     /// Opens `app` in a new tab (the Apps menu, the buttons).
     pub(super) fn open_dock_tab(
         &mut self,
