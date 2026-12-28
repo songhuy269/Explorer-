@@ -19,7 +19,7 @@ use arke_core::filter::{NameHits, filter_by_query};
 use arke_core::index_query::Query;
 use arke_core::search::MAX_HITS;
 use arke_core::tags::{TagId, TagItems, named, row_key};
-use arke_core::{Entry, Fs, Gen, SearchHit, SearchResults};
+use arke_core::{Entry, EntryKind, Fs, Gen, SearchHit, SearchResults};
 use gpui::{App, Context, ScrollStrategy, Task, Window};
 
 use super::super::scope::Scope;
@@ -62,6 +62,12 @@ impl Among {
     fn has(&self, entry: &Entry) -> bool {
         self.keys.contains(&row_key(&self.folder, &entry.name))
     }
+}
+
+/// What is said of items that have the tags and weren't found where they are listed
+/// ([`SearchResults::missing`]).
+pub(in crate::explorer) fn missing_info(items: usize) -> Option<String> {
+    (items > 0).then(|| tn!("tag.missing", items).into_owned())
 }
 
 /// The `entries` that `query` finds, of those `among` when tags were asked for.
@@ -124,6 +130,7 @@ impl Looking {
         let unread = || reader.as_ref().map_or(0, ContentReader::unread);
         let mut found: Vec<(&Path, Entry, Option<Arc<str>>)> = Vec::new();
         let mut silent: HashSet<Option<&std::ffi::OsStr>> = HashSet::new();
+        let mut missing: Vec<&Path> = Vec::new();
         let mut told = Instant::now();
         for (at, path) in local.iter().chain(&net).enumerate() {
             if self.cancel.load(Ordering::Relaxed) {
@@ -131,6 +138,7 @@ impl Looking {
             }
             let server = path.components().next().map(Component::as_os_str);
             if silent.contains(&server) {
+                missing.push(path);
                 continue;
             }
             match self.fs.stat(path) {
@@ -151,9 +159,12 @@ impl Looking {
                         found.push((path, entry, Some(Arc::from(line))));
                     }
                 },
-                Err(err) if err.kind() == io::ErrorKind::NotFound || at < local.len() => {}
-                Err(_no_answer) => {
-                    silent.insert(server);
+                Err(err) => {
+                    missing.push(path);
+                    // No answer.
+                    if err.kind() != io::ErrorKind::NotFound && at >= local.len() {
+                        silent.insert(server);
+                    }
                 }
             }
             if at + 1 == local.len() || told.elapsed() >= STREAM_EVERY {
@@ -172,7 +183,30 @@ impl Looking {
         if self.cancel.load(Ordering::Relaxed) {
             return;
         }
-        let _ = tx.send(self.results(&found, unread(), false));
+        let mut results = self.results(&found, unread(), false);
+        results.missing = self.missing(&missing);
+        let _ = tx.send(results);
+    }
+
+    /// How many of the items at `paths`, which weren't found there, the search could be for: of
+    /// what it asks, only the name is known. 0 when no tag was asked for.
+    fn missing(&self, paths: &[&Path]) -> usize {
+        if self.listed.revision.is_none() {
+            return 0;
+        }
+        let entry = |path: &&Path| {
+            let name = path.file_name()?.to_string_lossy();
+            Some(Entry::new(name, EntryKind::File, 0, None, 0))
+        };
+        let entries: Vec<Entry> = paths.iter().filter_map(entry).collect();
+        let by_name = Query {
+            size: None,
+            modified: None,
+            kind: None,
+            content: None,
+            ..self.query.clone()
+        };
+        find(&entries, &by_name, None, false).entries.len()
     }
 
     /// The items of `found` that the rest of the query leaves, the latest changed first.
@@ -225,6 +259,7 @@ impl Looking {
             contents: self.query.content_needle().is_some(),
             read: found.len() as u64,
             unread,
+            missing: 0,
         }
     }
 }
@@ -344,9 +379,9 @@ impl Explorer {
         true
     }
 
-    /// Searches below the folder shown for `query`, as chosen elsewhere than in the box: it says
-    /// so, and the keyboard is on the results.
-    pub(super) fn search_below(
+    /// Searches this PC for `query`, as chosen elsewhere than in the box: it says so, and the
+    /// keyboard is on the results.
+    pub(super) fn search_everywhere(
         &mut self,
         query: String,
         window: &mut Window,
@@ -360,7 +395,7 @@ impl Explorer {
         self.panel.strip_open = false;
         self.panel.menu = None;
         self.on_query_changed(cx);
-        self.set_scope(Scope::Subfolders, cx);
+        self.set_scope(Scope::Computer, cx);
         window.focus(&self.list_focus, cx);
         cx.notify();
     }

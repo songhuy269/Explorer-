@@ -161,7 +161,7 @@ struct Counts {
     here: Option<(Place, Rc<HashMap<TagId, usize>>)>,
     /// Each tag, everywhere.
     all: Option<(Place, Rc<HashMap<TagId, usize>>)>,
-    /// Any of those pinned, below the folder shown.
+    /// Any of those pinned, in the folder last asked about.
     pinned: Option<((Place, Vec<TagId>), usize)>,
 }
 
@@ -467,17 +467,14 @@ impl Explorer {
         self.tagging.list.say(text);
     }
 
-    /// How many items below the folder shown have a tag that is pinned; anywhere, where no folder
-    /// is.
-    fn pinned_count(&self, cx: &App) -> usize {
+    /// How many items below the folder keyed `folder` have a tag that is pinned; `None` for
+    /// anywhere.
+    fn pinned_count(&self, folder: Option<String>, cx: &App) -> usize {
         let Some(store) = TagStore::try_global(cx) else {
             return 0;
         };
         let items = store.read(cx).items();
-        let of = (
-            (items.revision(), self.tag_folder()),
-            self.tagging.pinned.clone(),
-        );
+        let of = ((items.revision(), folder), self.tagging.pinned.clone());
         let kept = &mut self.tagging.list.counts.borrow_mut().pinned;
         counted(kept, of, |((_, folder), ids)| match folder {
             Some(folder) => items.count_in(folder, ids),
@@ -503,7 +500,7 @@ impl Explorer {
                 self.pin_tag(tag.id, cx);
                 if self.tagging.pinned.contains(&tag.id) {
                     // What is highlighted now: with several pinned, what has any of them.
-                    let matches = tn!("tag.matches", self.pinned_count(cx));
+                    let matches = tn!("tag.matches", self.pinned_count(self.tag_folder(), cx));
                     let text = format!("{}, {}, {matches}", tag.name, t!("tag.pinned"));
                     self.tagging.list.say(text);
                 } else {
@@ -762,7 +759,9 @@ impl Explorer {
             .filter_map(|id| tags.iter().find(|tag| tag.id == *id))
             .collect();
         let first = pinned.first()?;
-        let count = self.pinned_count(cx);
+        // All of them, wherever they are: tagged in one folder, they are looked for from another
+        // (#312).
+        let count = self.pinned_count(None, cx);
         let label = if pinned.len() == 1 {
             first.name.clone()
         } else {
@@ -816,8 +815,8 @@ impl Explorer {
         )
     }
 
-    /// Lists everything that has a tag pinned: the search box asks for them, below the folder
-    /// shown and in it. Clearing the box goes back, with the tags still pinned.
+    /// Lists everything that has a tag pinned, wherever it is: the search box asks for them, on
+    /// this PC. Clearing the box goes back, with the tags still pinned.
     fn list_pinned(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let tags = crate::tags::tags(cx);
         let names = self.tagging.pinned.iter().filter_map(|id| {
@@ -825,7 +824,7 @@ impl Explorer {
             Some(tag.name.as_str())
         });
         let query = arke_core::index_query::tag_term(&t!("tag.word"), names);
-        self.search_below(query, window, cx);
+        self.search_everywhere(query, window, cx);
     }
 
     /// The pile of bookmarks, and the list above it while it is open.

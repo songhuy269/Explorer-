@@ -841,7 +841,7 @@ fn items_are_searched_by_tag(cx: &mut TestAppContext) {
     wait_until_ticking(cx, &view, "listed", |v| {
         let mut hits = final_hits(v);
         hits.sort();
-        hits == ["b.txt", r"box\x.txt"]
+        hits == [r"C:\shelf\b.txt", r"C:\shelf\box\x.txt"]
     });
     // One of them loses it: it leaves the results.
     cx.update(|_, cx| {
@@ -849,7 +849,7 @@ fn items_are_searched_by_tag(cx: &mut TestAppContext) {
         store.update(cx, |store, cx| store.set(&[at("b.txt")], later, false, cx));
     });
     wait_until_ticking(cx, &view, "searched again", |v| {
-        final_hits(v) == [r"box\x.txt"]
+        final_hits(v) == [r"C:\shelf\box\x.txt"]
     });
     cx.dispatch_action(FocusSearch);
     cx.simulate_keystrokes("ctrl-a backspace escape");
@@ -858,6 +858,42 @@ fn items_are_searched_by_tag(cx: &mut TestAppContext) {
         button(cx, &t!("tag.unpin", tag = "Later on")),
         "still pinned"
     );
+    assert!(view.read_with(cx, |v, _| !v.search.mode), "and the folder");
+}
+
+/// "List all" finds what was tagged in other folders too, also from one that has none (#312), and
+/// says how many weren't there: on a drive taken out, or a server that doesn't answer.
+#[gpui::test]
+#[cfg_attr(not(windows), ignore = "written with Windows paths")]
+fn whatever_has_the_tag_is_listed_from_any_folder(cx: &mut TestAppContext) {
+    let fs = shelf();
+    fs.insert_dir(r"C:\other", vec![file("w.txt", 1)]);
+    let (view, cx) = setup(cx, fs, Arc::new(FakeShell::default()), DIR);
+    wait_until(cx, &view, "load", loaded(DIR));
+    cx.simulate_resize(gpui::size(px(1200.), px(800.)));
+    let work = make(cx, "Work");
+    put(cx, work, &[r"C:\other\w.txt", r"E:\w.txt", r"E:\box\v.txt"]);
+    click_drawn(cx, "tag-pile");
+    assert_eq!(
+        listed(cx),
+        [("Work, 0 items".to_owned(), false)],
+        "the number in the list is of this folder"
+    );
+    click_drawn(cx, "tag-row-0");
+    cx.simulate_keystrokes("escape");
+    press_as(cx, "Button", &tn!("tag.list_all", 3));
+    wait_until_ticking(cx, &view, "listed", |v| {
+        final_hits(v) == [r"C:\other\w.txt"]
+    });
+    let said = |cx: &mut VisualTestContext| view.update(cx, |v, cx| v.info_parts(cx));
+    assert!(said(cx).contains(&tn!("tag.missing", 2).into_owned()));
+    // Of those with another name nothing is said.
+    view.update_in(cx, Explorer::keep_filter_focus);
+    cx.simulate_input("w");
+    wait_until_ticking(cx, &view, "narrowed", |v| {
+        v.search.results.as_ref().is_some_and(|r| r.missing == 1)
+    });
+    assert!(said(cx).contains(&tn!("tag.missing", 1).into_owned()));
 }
 
 /// The Info list of the preview names them.

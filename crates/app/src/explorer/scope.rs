@@ -290,6 +290,7 @@ fn to_results(found: Found, generation: arke_core::service::Gen) -> SearchResult
         contents: false,
         read: 0,
         unread: 0,
+        missing: 0,
         similar,
     }
 }

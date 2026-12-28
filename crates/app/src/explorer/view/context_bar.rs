@@ -19,6 +19,7 @@ use super::super::filters::unread_info;
 use super::super::fold::{self, Info, RowLayout, RowParts, SelectionLayout, SelectionParts};
 use super::super::layout;
 use super::super::ops::DeletePermanently;
+use super::super::tagging::missing_info;
 use super::super::toolbar::ToolbarStop as _;
 use super::super::{
     CopyFiles, CutFiles, DeleteFiles, DropPlace, Explorer, ExplorerEvent, NewFolder, OpenSelected,
@@ -1023,6 +1024,7 @@ impl Explorer {
                 if self.searches_tags() {
                     // Nothing was looked through for them but the contents of their files.
                     parts.extend(unread_info(r.unread));
+                    parts.extend(missing_info(r.missing));
                     return parts;
                 }
                 let scanned = if r.contents {

@@ -1779,7 +1779,8 @@ impl Explorer {
             match &self.search.results {
                 _ if self.nothing_to_search() => message(self.search_prompt().into()),
                 Some(r) if r.hits.is_empty() && !r.searching => {
-                    self.no_match_state(t!("list.no_match").into_owned(), None, cx)
+                    let missing = super::super::tagging::missing_info(r.missing);
+                    self.no_match_state(t!("list.no_match").into_owned(), missing, cx)
                 }
                 Some(_) => {
                     let items = self.search_row_count();

@@ -207,7 +207,7 @@ used. Feedback in [issues](https://github.com/Koimsurai/Arke/issues) is welcome.
 - The list of tags at the right end of the status row counts the items below the folder shown.
   Pointing at a tag lights what has it, fades the rest, says on each folder how many are inside, and
   marks the places along the scrollbar; a click keeps it so while you go from folder to folder, and
-  "List all" finds them.
+  "List all" finds whatever has it on the whole computer, and says how many aren't there now.
 - Tags go along with what Arke renames, moves, copies, deletes and brings back. They are also kept
   with the file itself on NTFS drives and Linux file systems that can, without changing its date, so
   a file moved by another program is found again. Files that came with tags while Arke was closed,

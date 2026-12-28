@@ -102,6 +102,10 @@ pub struct SearchResults {
     pub read: u64,
     /// Those of them that couldn't be searched ([`ContentReader::unread`]).
     pub unread: u64,
+    /// Items of a list Arke keeps (those tagged) that the search could be for and that weren't
+    /// where they are listed: deleted, or on a drive or a server that isn't there now. Told with
+    /// the final results.
+    pub missing: usize,
     /// Hits at the end of `hits` that only match fuzzily, after the exact ones (with
     /// [`NameMatch::Similar`]; 0 otherwise).
     pub similar: usize,
@@ -703,6 +707,7 @@ fn snapshot(
         contents: a.query.content_needle().is_some(),
         read: p.read.load(Ordering::Relaxed),
         unread: p.unread.load(Ordering::Relaxed),
+        missing: 0,
         similar,
     }
 }
