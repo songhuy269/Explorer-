@@ -74,7 +74,7 @@ function Shot($name, $x, $y, $w, $h, $q = 70) {
 
 $h = "$env:LOCALAPPDATA\Programs\SH\SH.exe"
 Get-Process SH*, mspaint, SystemSettings -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue; Start-Sleep 2
-$dir = "$env:APPDATA\SH"; New-Item -ItemType Directory -Force $dir, C:\pics\con, C:\viec | Out-Null
+$dir = "$env:APPDATA\SH"; New-Item -ItemType Directory -Force $dir, C:\pics\ngoai, C:\viec | Out-Null
 $b = New-Object Drawing.Bitmap 400, 300; $g = [Drawing.Graphics]::FromImage($b); $g.Clear([Drawing.Color]::Teal); $g.Dispose(); $b.Save('C:\pics\anh.png'); $b.Dispose()
 'xin chao' | Set-Content C:\pics\bao-cao.txt; '<Project><A>1</A></Project>' | Set-Content C:\pics\du-an.csproj; 'dim a' | Set-Content C:\pics\ghi-chu.vbs
 $settings = @{ start_location = 'last_session'; onboarding_done = $true; onboarding_offered = $true; whats_new_auto = $false; update_auto = $false; open_folders_in_arke = $false; welcome_seen = $true; confirm_close_tabs = $false; tab_layout = 'horizontal'; language = 'vi'; preview_pane = $true; pinned = @('C:\viec', 'C:\pics') }
@@ -82,7 +82,7 @@ $session = @{ session_windows = @(@{ active = 0; place = @{ x = 40; y = 30; widt
 [IO.File]::WriteAllText("$dir\settings.json", ($settings | ConvertTo-Json -Depth 8)); [IO.File]::WriteAllText("$dir\session.json", ($session | ConvertTo-Json -Depth 8))
 function Api($json) { ($json | & $h --api - 2>&1) -join '' }
 function Set1 { Get-Content "$dir\settings.json" -Raw | ConvertFrom-Json }
-function Build { (Get-Item $h).VersionInfo.FileVersion }
+function Build { (Get-Item $h).VersionInfo.FilePrivatePart }
 
 "--- the old build, then the new one over it while it runs"
 Start-Process $Old; Start-Sleep 30; "   $(Build)"; $was = Build
@@ -98,7 +98,13 @@ $s | Add-Member -Force favorite_groups @(@{ name = 'Cong viec'; collapsed = $fal
 [IO.File]::WriteAllText("$dir\settings.json", ($s | ConvertTo-Json -Depth 8)); Start-Process $h; Start-Sleep 15; Shot 'group' 0 0 1024 768 60
 [T]::Go(372, 246); [T]::Click($false); Start-Sleep 2; Shot 'preview' 0 0 1024 768 60
 [T]::Click($true); Start-Sleep 3; Shot 'menu' 0 0 1024 768 60; [T]::Keys(0x1B); Start-Sleep 1
-#STEPS
+[T]::Go(372, 246); [T]::Click($true); Start-Sleep 2; [T]::Go(437, 652); [T]::Click($false); Start-Sleep 4
+$out = Get-Content C:\viec\ra.txt -ErrorAction SilentlyContinue; "   $out"; Check ("$out" -match 'bao-cao.txt') 'the own command ran on the file'
+[T]::Go(372, 246); [T]::Click($true); Start-Sleep 2; [T]::Go(420, 493); [T]::Click($false); Start-Sleep 2; Shot 'tags' 0 0 1024 768 60
+[T]::Keys(0x0D); Start-Sleep 2; [T]::Keys(0x1B); Start-Sleep 1; [T]::Go(600, 560); [T]::Click($false); Start-Sleep 2
+[T]::Go(735, 700); [T]::Click($false); Start-Sleep 2; Shot 'taglist' 0 0 1024 768 60; [T]::Keys(0x1B); Start-Sleep 1
+[T]::Go(470, 50); [T]::Click($false); Start-Sleep 1; Add-Type -AssemblyName System.Windows.Forms; [Windows.Forms.SendKeys]::SendWait('tag:Gap'); Start-Sleep 5; Shot 'tagsearch' 0 0 1024 768 60; [T]::Keys(0x1B); [T]::Keys(0x1B); Start-Sleep 1
+Get-ChildItem $dir | ForEach-Object Name
 "--- Explorer starts again"
 Stop-Process -Name explorer -Force; Start-Sleep 12; if (-not (Get-Process explorer -ErrorAction SilentlyContinue)) { Start-Process explorer; Start-Sleep 10 }
 Select-String "$env:LOCALAPPDATA\SH\sh.log" -Pattern 'notification area icon' | ForEach-Object Line; Check (@(Select-String "$env:LOCALAPPDATA\SH\sh.log" -Pattern 'icon added, the taskbar').Count -ge 1) 'the tray icon is back'
