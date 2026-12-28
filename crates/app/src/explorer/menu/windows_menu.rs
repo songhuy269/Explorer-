@@ -2134,8 +2134,8 @@ mod submenu_tests {
     /// from before stays on its command, and one by type is found alone too.
     #[test]
     fn items_that_make_another_type_of_file_have_their_own_pin() {
-        use super::super::MenuCommand;
-        use super::{MenuItem, entry_pin, pin_key, tell_apart, text_row};
+        use super::super::{MenuCommand, text_row};
+        use super::{MenuItem, entry_pin, pin_key, tell_apart};
         const PLAIN: &str = "7-Zip › Add to \"…\"";
         const ZIP: &str = "7-Zip › Add to \"….zip\"";
         const SEVEN: &str = "7-Zip › Add to \"….7z\"";

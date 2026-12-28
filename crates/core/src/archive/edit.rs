@@ -970,7 +970,7 @@ impl Temp {
             options.attributes(old.meta.file_attributes() & KEPT);
         }
         Self::create(&options, |n| {
-            let name = format!(".arke-{}-{n}.zip.partial", std::process::id());
+            let name = format!(".sh-{}-{n}.zip.partial", std::process::id());
             old.path.with_file_name(name)
         })
         .map_err(|(path, source)| ArchiveError::Create { path, source })

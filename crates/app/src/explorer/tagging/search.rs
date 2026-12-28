@@ -189,11 +189,8 @@ impl Looking {
     }
 
     /// How many of the items at `paths`, which weren't found there, the search could be for: of
-    /// what it asks, only the name is known. 0 when no tag was asked for.
+    /// what it asks, only the name is known.
     fn missing(&self, paths: &[&Path]) -> usize {
-        if self.listed.revision.is_none() {
-            return 0;
-        }
         let entry = |path: &&Path| {
             let name = path.file_name()?.to_string_lossy();
             Some(Entry::new(name, EntryKind::File, 0, None, 0))

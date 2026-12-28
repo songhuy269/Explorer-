@@ -1066,7 +1066,7 @@ fn extract_here_asks_about_names_taken(cx: &mut TestAppContext) {
         .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
         .collect();
     assert!(
-        left.iter().all(|name| !name.starts_with(".arke-extract")),
+        left.iter().all(|name| !name.starts_with(".sh-extract")),
         "{left:?}"
     );
 }

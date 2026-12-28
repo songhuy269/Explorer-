@@ -131,7 +131,7 @@ impl Bench {
         let id = std::process::id();
         let mut n = 0_u64;
         let folder = loop {
-            let folder = parent.join(format!(".arke-extract-{id}-{n}"));
+            let folder = parent.join(format!(".sh-extract-{id}-{n}"));
             match std::fs::create_dir(&folder) {
                 Ok(()) => break folder,
                 Err(e) if e.kind() == io::ErrorKind::AlreadyExists => n += 1,

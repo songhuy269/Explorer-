@@ -1532,7 +1532,7 @@ impl PreviewPane {
         clippy::too_many_lines,
         reason = "Layouts for each kind (no selection, archive, folder, other) are kept together for easy comparison"
     )]
-    fn preview_column(&self, pane: gpui::Div, cx: &mut Context<Self>) -> AnyElement {
+    fn preview_column(&self, pane: gpui::Div, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         // The text drawn below is placed anew.
         self.previewer.pane_select.begin_frame();
         let Some(preview) = &self.preview else {
@@ -1881,12 +1881,12 @@ pub(in crate::explorer) fn toggle_info(cx: &mut gpui::App) {
 /// multiple selection's summary there instead; Quick Look is the pane's floating layer
 /// ([`PreviewPane::render_quick_look`]).
 impl Render for PreviewPane {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         crate::redraw::drawing(cx.entity_id());
         let frame = preview_frame(self.props.width).when(self.props.bordered, |frame| {
             frame.border_l_1().border_color(theme::line())
         });
-        self.preview_column(frame, cx)
+        self.preview_column(frame, window, cx)
     }
 }
 

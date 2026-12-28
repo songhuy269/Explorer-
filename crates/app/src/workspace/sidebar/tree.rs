@@ -1909,7 +1909,7 @@ mod tests {
         let folder = |name: &str| Entry::new(name, EntryKind::Dir, 0, None, 0);
         let w = Path::new(r"C:\w");
         fs.insert_dir(w, ["zoo", "École", "b10", "b2"].map(folder).to_vec());
-        let (dirs, _) = list_subfolders(fs.as_ref(), None, w, false, Hiding::default()).unwrap();
+        let (dirs, _) = list_subfolders(fs.as_ref(), None, w, false, Hiding::default());
         let named = |names: &[&str]| names.iter().map(|n| w.join(n)).collect::<Vec<_>>();
         assert_eq!(dirs, named(&["b2", "b10", "École", "zoo"]));
 
