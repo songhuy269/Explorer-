@@ -64,7 +64,7 @@ pub(crate) fn settled() -> bool {
         }
         // The copy there may take a moment to be let go of after its process exits.
         let copied = (0..20).any(|_| {
-            std::fs::copy(&exe, &home).is_ok() || {
+            put_in(&exe, &home).is_ok() || {
                 std::thread::sleep(Duration::from_millis(250));
                 false
             }
@@ -74,14 +74,14 @@ pub(crate) fn settled() -> bool {
             home.display()
         );
         if !copied && home.is_file() {
-            // Starting the one there would bring the old build up without a word.
+            // Starting the one there would bring the old build up without a word. Said, it is
+            // started again: it quit for this one, and it is whole.
             let text = rust_i18n::t!(
                 "start.not_replaced",
                 build = crate::build_info::sh_title(),
                 quit = rust_i18n::t!("tray.quit")
             );
             crate::uninstall::message_box(&text, false, true);
-            return true;
         }
     }
     home.is_file()
@@ -89,6 +89,30 @@ pub(crate) fn settled() -> bool {
             .args(std::env::args_os().skip(1))
             .spawn()
             .is_ok()
+}
+
+/// Puts the program in `exe` in the place of `home`, which is whole at every moment: the old
+/// program is only set aside once the new one is beside it to the last byte, and comes back when
+/// the new one can't have its name. An error while the old one still runs.
+#[cfg_attr(not(windows), allow(dead_code, reason = "SH settles only on Windows"))]
+fn put_in(exe: &Path, home: &Path) -> std::io::Result<()> {
+    let (coming, aside) = (home.with_extension("new"), home.with_extension("old"));
+    if home.is_file() {
+        // Refused by Windows while the program runs.
+        std::fs::OpenOptions::new().write(true).open(home)?;
+    }
+    let put = std::fs::copy(exe, &coming).and_then(|_| {
+        if !home.is_file() {
+            return std::fs::rename(&coming, home);
+        }
+        let _ = std::fs::remove_file(&aside);
+        std::fs::rename(home, &aside)?;
+        std::fs::rename(&coming, home).inspect_err(|_| {
+            let _ = std::fs::rename(&aside, home);
+        })
+    });
+    let _ = std::fs::remove_file(if put.is_ok() { &aside } else { &coming });
+    put
 }
 
 /// Whether two paths name the same file (case aside, as Windows compares them).
@@ -125,6 +149,29 @@ mod tests {
         assert_eq!(order(newer, build(Some(37), 18)), Ordering::Equal);
         assert_eq!(order(newer, build(None, 18)), Ordering::Greater);
         assert_eq!(order(newer, Build::default()), Ordering::Greater);
+    }
+
+    #[test]
+    fn a_failed_update_leaves_the_old_program_whole() {
+        let temp = tempfile::tempdir().unwrap();
+        let (exe, home) = (temp.path().join("SH_v2.exe"), temp.path().join("SH.exe"));
+        let there = || std::fs::read(&home).ok();
+        let names = || std::fs::read_dir(temp.path()).unwrap().count();
+        std::fs::write(&exe, "new").unwrap();
+        put_in(&exe, &home).unwrap();
+        assert_eq!(there().as_deref(), Some(&b"new"[..]), "nothing was there");
+        std::fs::write(&home, "old").unwrap();
+        // Gone, as a download an antivirus took away.
+        assert!(put_in(&temp.path().join("gone.exe"), &home).is_err());
+        assert_eq!(there().as_deref(), Some(&b"old"[..]));
+        // The new one can't be written: something holds its name.
+        std::fs::create_dir(home.with_extension("new")).unwrap();
+        assert!(put_in(&exe, &home).is_err());
+        assert_eq!(there().as_deref(), Some(&b"old"[..]));
+        std::fs::remove_dir(home.with_extension("new")).unwrap();
+        put_in(&exe, &home).unwrap();
+        assert_eq!(there().as_deref(), Some(&b"new"[..]));
+        assert_eq!(names(), 2, "nothing left beside it");
     }
 
     #[test]
