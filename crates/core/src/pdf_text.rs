@@ -20,6 +20,7 @@
 
 use std::collections::BTreeMap;
 use std::io::Read;
+use std::rc::Rc;
 
 use lopdf::content::{Content, Operation};
 use lopdf::{Dictionary, Document, Encoding, LoadOptions, Object, ObjectId, Stream};
@@ -88,12 +89,13 @@ pub fn search_text<T>(
         return Searched::Broken;
     }
     let mut broken = false;
+    let mut fonts = FontCache::default();
     for page in doc.get_pages().into_values() {
         if stop(At::Step) {
             return Searched::Cut;
         }
         let mut within = || stop(At::Within);
-        let text = match page_text(&doc, page, &mut within) {
+        let text = match page_text(&doc, page, &mut fonts, &mut within) {
             PageText::Read(text) => text,
             PageText::Partly(text) => {
                 broken = true;
@@ -150,21 +152,28 @@ enum PageText {
     Stopped,
 }
 
-fn page_text(doc: &Document, page: ObjectId, stop: &mut dyn FnMut() -> bool) -> PageText {
-    read_page(doc, page, stop).unwrap_or_else(|| PageText::Partly(String::new()))
+fn page_text<'a>(
+    doc: &'a Document,
+    page: ObjectId,
+    cache: &mut FontCache<'a>,
+    stop: &mut dyn FnMut() -> bool,
+) -> PageText {
+    read_page(doc, page, cache, stop).unwrap_or_else(|| PageText::Partly(String::new()))
 }
 
 /// `None` if the page can't be read.
-fn read_page(doc: &Document, page: ObjectId, stop: &mut dyn FnMut() -> bool) -> Option<PageText> {
+fn read_page<'a>(
+    doc: &'a Document,
+    page: ObjectId,
+    cache: &mut FontCache<'a>,
+    stop: &mut dyn FnMut() -> bool,
+) -> Option<PageText> {
+    cache.next_page();
     let fonts: Fonts = doc
         .get_page_fonts(page)
         .ok()?
         .into_iter()
-        .filter_map(|(name, font)| {
-            font.get_font_encoding_with_limit(doc, MAX_STREAM)
-                .ok()
-                .map(|e| (name, e))
-        })
+        .filter_map(|(name, font)| Some((name, cache.get(doc, font)?)))
         .collect();
     let (own, inherited) = doc.get_page_resources(page).ok()?;
     let mut resources: Vec<&Dictionary> = own.into_iter().collect();
@@ -179,6 +188,7 @@ fn read_page(doc: &Document, page: ObjectId, stop: &mut dyn FnMut() -> bool) -> 
     let content = Content::decode(&content).ok()?;
     let mut walker = Walker {
         doc,
+        cache,
         fonts: vec![fonts],
         text: String::new(),
         state: TextState::default(),
@@ -197,8 +207,8 @@ fn read_page(doc: &Document, page: ObjectId, stop: &mut dyn FnMut() -> bool) -> 
     })
 }
 
-/// Font encodings by resource name.
-type Fonts<'a> = BTreeMap<Vec<u8>, Encoding<'a>>;
+/// Fonts by resource name.
+type Fonts<'a> = BTreeMap<Vec<u8>, Rc<Font<'a>>>;
 
 /// Where text is being set, as far as line breaks go.
 #[derive(Default)]
@@ -215,6 +225,7 @@ struct TextState {
 
 struct Walker<'a, 's> {
     doc: &'a Document,
+    cache: &'s mut FontCache<'a>,
     /// Font scopes, innermost last (a form's own fonts over the page's)
     fonts: Vec<Fonts<'a>>,
     text: String,
@@ -323,20 +334,13 @@ impl<'a> Walker<'a, '_> {
     }
 
     fn decode(&mut self, bytes: &[u8]) {
-        let encoding = self
+        let font = self
             .state
             .font
             .as_ref()
             .and_then(|name| self.fonts.iter().rev().find_map(|f| f.get(name)));
-        match encoding {
-            Some(encoding) => {
-                if let Ok(text) = Document::decode_text(encoding, bytes) {
-                    self.text.extend(
-                        text.chars()
-                            .map(|c| if c.is_control() && c != '\n' { ' ' } else { c }),
-                    );
-                }
-            }
+        match font {
+            Some(font) => font.decode(bytes, &mut self.text),
             // No usable font: plain bytes are most likely Latin text.
             None => self.text.extend(bytes.iter().map(|&b| {
                 if b.is_ascii_graphic() {
@@ -370,7 +374,7 @@ impl<'a> Walker<'a, '_> {
             .ok();
         let mut scope: Vec<&'a Dictionary> = own.into_iter().collect();
         scope.extend_from_slice(resources);
-        let fonts = own.map_or_default(|res| fonts_in(self.doc, res));
+        let fonts = own.map_or_default(|res| self.cache.of(self.doc, res));
         self.fonts.push(fonts);
         // A form's text is its own text object; the page's position resumes after it.
         let saved = std::mem::take(&mut self.state);
@@ -400,19 +404,164 @@ fn form_named<'a>(doc: &'a Document, resources: &'a Dictionary, name: &[u8]) -> 
         .then_some(stream)
 }
 
-/// The fonts of a resource dictionary.
-fn fonts_in<'a>(doc: &'a Document, resources: &'a Dictionary) -> Fonts<'a> {
-    let Ok(fonts) = resources.get_deref(b"Font", doc).and_then(Object::as_dict) else {
-        return Fonts::new();
+/// How a font's text reads.
+enum Font<'a> {
+    /// A simple font with a `/ToUnicode` CMap: what each byte says.
+    Bytes(Vec<String>),
+    /// A composite font with a `/ToUnicode` CMap, and the named encoding it has besides, for text
+    /// the CMap doesn't cover.
+    Codes {
+        unicode: Encoding<'a>,
+        named: Option<Encoding<'a>>,
+    },
+    /// No `/ToUnicode`: the font's encoding alone.
+    Encoded(Encoding<'a>),
+}
+
+impl<'a> Font<'a> {
+    /// `None` if nothing tells how it reads.
+    ///
+    /// The `/ToUnicode` CMap comes first, as in the viewers' own search: a subset font's
+    /// `/Encoding` often names glyphs after nothing but their number, and the text is only in the
+    /// CMap. `lopdf` looks at the CMap only when there is no `/Encoding` (#2970).
+    fn read(doc: &'a Document, font: &'a Dictionary) -> Option<Self> {
+        let encoding = || font.get_font_encoding_with_limit(doc, MAX_STREAM).ok();
+        let Some(unicode) = to_unicode(doc, font) else {
+            return encoding().map(Self::Encoded);
+        };
+        let is = |key: &[u8], names: &[&[u8]]| {
+            font.get_deref(key, doc)
+                .and_then(Object::as_name)
+                .is_ok_and(|name| names.contains(&name))
+        };
+        if is(b"Subtype", &[b"Type0"]) {
+            // Identity says nothing more than the CMap, which would be parsed again for it.
+            let named = (!is(b"Encoding", &[b"Identity-H", b"Identity-V"]))
+                .then(encoding)
+                .flatten()
+                .filter(|e| matches!(e, Encoding::SimpleEncoding(_)));
+            return Some(Self::Codes { unicode, named });
+        }
+        let encoding = encoding();
+        let bytes = (0..=u8::MAX)
+            .map(|byte| {
+                byte_in(&unicode, byte)
+                    .or_else(|| Document::decode_text(encoding.as_ref()?, &[byte]).ok())
+                    .unwrap_or_default()
+            })
+            .collect();
+        Some(Self::Bytes(bytes))
+    }
+
+    /// Appends what `bytes` say to `out`.
+    fn decode(&self, bytes: &[u8], out: &mut String) {
+        let mut add = |text: &str| {
+            out.extend(
+                text.chars()
+                    .map(|c| if c.is_control() && c != '\n' { ' ' } else { c }),
+            );
+        };
+        let decoded = |encoding: &Encoding<'_>| Document::decode_text(encoding, bytes).ok();
+        match self {
+            Self::Bytes(table) => {
+                for text in bytes.iter().filter_map(|b| table.get(usize::from(*b))) {
+                    add(text);
+                }
+            }
+            Self::Codes { unicode, named } => {
+                let text = decoded(unicode);
+                let whole = text
+                    .as_ref()
+                    .is_some_and(|t| !t.contains(char::REPLACEMENT_CHARACTER));
+                let text = if whole {
+                    text
+                } else {
+                    named.as_ref().and_then(decoded).or(text)
+                };
+                if let Some(text) = text {
+                    add(&text);
+                }
+            }
+            Self::Encoded(encoding) => {
+                if let Some(text) = decoded(encoding) {
+                    add(&text);
+                }
+            }
+        }
+    }
+}
+
+/// A font's `/ToUnicode` CMap.
+fn to_unicode<'a>(doc: &Document, font: &Dictionary) -> Option<Encoding<'a>> {
+    // `lopdf` reads the CMap only of a font without an `/Encoding`: this one has just the CMap.
+    let mut only = Dictionary::new();
+    only.set("Type", Object::Name(b"Font".to_vec()));
+    only.set("ToUnicode", font.get(b"ToUnicode").ok()?.clone());
+    let encoding = only.get_font_encoding_with_limit(doc, MAX_STREAM).ok()?;
+    match encoding {
+        Encoding::UnicodeMapEncoding(map) => Some(Encoding::UnicodeMapEncoding(map)),
+        _ => None,
+    }
+}
+
+/// What the CMap `unicode` says of `byte` in a simple font; `None` where it says nothing of use.
+fn byte_in(unicode: &Encoding<'_>, byte: u8) -> Option<String> {
+    let Encoding::UnicodeMapEncoding(map) = unicode else {
+        return None;
     };
-    fonts
-        .iter()
-        .filter_map(|(name, font)| {
-            let font = doc.dereference(font).ok()?.1.as_dict().ok()?;
-            let encoding = font.get_font_encoding_with_limit(doc, MAX_STREAM).ok()?;
-            Some((name.clone(), encoding))
-        })
-        .collect()
+    let code = u32::from(byte);
+    // Some writers give a simple font's codes as two bytes.
+    let units = map.get(code, 1).or_else(|| map.get(code, 2))?;
+    let text = String::from_utf16(&units).ok()?;
+    let says = |c: char| {
+        !matches!(
+            c,
+            '\0' | char::REPLACEMENT_CHARACTER | '\u{E000}'..='\u{F8FF}'
+        )
+    };
+    (!text.is_empty() && text.chars().all(says)).then_some(text)
+}
+
+/// The fonts of this page and the last one, read once however many pages set text in them. The
+/// document holds each dictionary in place, so its address tells it.
+#[derive(Default)]
+struct FontCache<'a> {
+    page: BTreeMap<*const Dictionary, Option<Rc<Font<'a>>>>,
+    last: BTreeMap<*const Dictionary, Option<Rc<Font<'a>>>>,
+}
+
+impl<'a> FontCache<'a> {
+    /// Another page starts: fonts the last one didn't use go.
+    fn next_page(&mut self) {
+        self.last = std::mem::take(&mut self.page);
+    }
+
+    fn get(&mut self, doc: &'a Document, font: &'a Dictionary) -> Option<Rc<Font<'a>>> {
+        let key = std::ptr::from_ref(font);
+        if let Some(font) = self.page.get(&key) {
+            return font.clone();
+        }
+        let font = self
+            .last
+            .remove(&key)
+            .unwrap_or_else(|| Font::read(doc, font).map(Rc::new));
+        self.page.insert(key, font.clone());
+        font
+    }
+
+    /// The fonts of a resource dictionary.
+    fn of(&mut self, doc: &'a Document, resources: &'a Dictionary) -> Fonts<'a> {
+        let Ok(fonts) = resources.get_deref(b"Font", doc).and_then(Object::as_dict) else {
+            return Fonts::new();
+        };
+        fonts
+            .iter()
+            .filter_map(|(name, font)| {
+                let font = doc.dereference(font).ok()?.1.as_dict().ok()?;
+                Some((name.clone(), self.get(doc, font)?))
+            })
+            .collect()
+    }
 }
 
 // ───────────────────────── Test fixtures ─────────────────────────
@@ -735,6 +884,102 @@ mod tests {
         let mut bytes = Vec::new();
         doc.save_to(&mut bytes).unwrap();
         assert_eq!(lines(&bytes), ["HelloWorld again", "inside a form"]);
+    }
+
+    /// A page setting `text` (a PDF string) in `font`, whose `/ToUnicode` is `cmap`'s mappings of
+    /// codes in `space`.
+    fn set_in(mut font: Dictionary, space: &str, cmap: &str, text: &str) -> Vec<String> {
+        let mut doc = Document::with_version("1.7");
+        let cmap = format!(
+            "/CIDInit /ProcSet findresource begin\n12 dict begin\nbegincmap\n/CMapType 2 def\n1 begincodespacerange\n{space}\nendcodespacerange\n{cmap}\nendcmap\nend\nend\n"
+        );
+        let cmap = doc.add_object(Stream::new(Dictionary::new(), cmap.into_bytes()));
+        font.set("Type", "Font");
+        font.set("ToUnicode", cmap);
+        let font = doc.add_object(font);
+        let content = format!("BT /F1 12 Tf 72 700 Td {text} Tj ET").into_bytes();
+        let content = doc.add_object(Stream::new(Dictionary::new(), content));
+        let pages = doc.new_object_id();
+        let resources = dictionary! { "Font" => dictionary! { "F1" => font } };
+        let page = doc.add_object(dictionary! {
+            "Type" => "Page", "Parent" => pages, "Contents" => content, "Resources" => resources,
+        });
+        let kids = dictionary! {
+            "Type" => "Pages", "Kids" => vec![page.into()], "Count" => 1,
+        };
+        doc.objects.insert(pages, Object::Dictionary(kids));
+        let catalog = doc.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages });
+        doc.trailer.set("Root", catalog);
+        let mut bytes = Vec::new();
+        doc.save_to(&mut bytes).unwrap();
+        lines(&bytes)
+    }
+
+    /// #2970: a subset font's `/Encoding` gives its glyphs numbers for names; only its
+    /// `/ToUnicode` tells the letters. A code that isn't in there reads by the encoding.
+    #[test]
+    fn to_unicode_comes_before_the_encoding() {
+        let differences = |names: Vec<Object>| {
+            let mut all = vec![Object::Integer(1)];
+            all.extend(names);
+            dictionary! {
+                "Subtype" => "Type1", "BaseFont" => "ABCDEF+Subset",
+                "Encoding" => dictionary! { "Type" => "Encoding", "Differences" => all },
+            }
+        };
+        let numbered = differences(vec!["g17".into(), "g18".into()]);
+        let cmap = "2 beginbfchar\n<01> <0048>\n<02> <00660069>\nendbfchar";
+        assert_eq!(set_in(numbered, "<00> <FF>", cmap, "<010241>"), ["HfiA"]);
+
+        // Names that say other letters than the text's.
+        let shifted = differences(vec!["B".into(), "C".into()]);
+        let cmap = "1 beginbfrange\n<01> <02> <0041>\nendbfrange";
+        assert_eq!(set_in(shifted, "<00> <FF>", cmap, "<0102>"), ["AB"]);
+
+        // Codes given as two bytes, and one that maps to nothing of use.
+        let win = dictionary! {
+            "Subtype" => "TrueType", "BaseFont" => "Arial", "Encoding" => "WinAnsiEncoding",
+        };
+        let cmap = "2 beginbfchar\n<0041> <005A>\n<0042> <F042>\nendbfchar";
+        assert_eq!(set_in(win, "<0000> <FFFF>", cmap, "(ABC)"), ["ZBC"]);
+    }
+
+    /// A composite font with a named encoding `lopdf` can't read has its text in `/ToUnicode`;
+    /// with one it can, that reads what the CMap leaves out.
+    #[test]
+    fn composite_fonts_read_by_to_unicode_then_their_named_encoding() {
+        let font = |encoding: &str| {
+            dictionary! {
+                "Subtype" => "Type0", "BaseFont" => "SimSun", "Encoding" => encoding,
+            }
+        };
+        let cmap = "1 beginbfchar\n<B0A1> <554A>\nendbfchar";
+        assert_eq!(
+            set_in(font("GBK-EUC-H"), "<8140> <FEFE>", cmap, "<B0A1>"),
+            ["啊"]
+        );
+        let cmap = "1 beginbfchar\n<4E2D> <4E2D>\nendbfchar";
+        assert_eq!(
+            set_in(font("UniGB-UCS2-H"), "<0000> <FFFF>", cmap, "<4E2D6587>"),
+            ["中文"]
+        );
+    }
+
+    #[test]
+    fn a_font_is_read_once_for_pages_in_a_row() {
+        let doc = Document::with_version("1.7");
+        let font = dictionary! {
+            "Type" => "Font", "Subtype" => "Type1", "Encoding" => "WinAnsiEncoding",
+        };
+        let mut cache = FontCache::default();
+        let first = cache.get(&doc, &font).unwrap();
+        cache.next_page();
+        let second = cache.get(&doc, &font).unwrap();
+        assert!(Rc::ptr_eq(&first, &second), "kept from the last page");
+        cache.next_page();
+        cache.next_page();
+        let later = cache.get(&doc, &font).unwrap();
+        assert!(!Rc::ptr_eq(&first, &later), "gone after a page without it");
     }
 
     /// How long a PDF of 300 full pages takes to search to its end, in Latin letters and in CJK
