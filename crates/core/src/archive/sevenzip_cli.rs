@@ -572,6 +572,7 @@ mod tests {
             local_time: &|_| None,
             password: None,
             workers: 1,
+            taken: None,
         };
         let summary = extract(
             &exe,
