@@ -74,7 +74,7 @@ function Shot($name, $x, $y, $w, $h, $q = 70) {
 
 $h = "$env:LOCALAPPDATA\Programs\SH\SH.exe"
 Get-Process SH*, mspaint, SystemSettings -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue; Start-Sleep 2
-$dir = "$env:APPDATA\SH"; New-Item -ItemType Directory -Force $dir, C:\viec | Out-Null
+$dir = "$env:APPDATA\SH"; New-Item -ItemType Directory -Force $dir, C:\pics, C:\viec | Out-Null
 $b = New-Object Drawing.Bitmap 400, 300; $g = [Drawing.Graphics]::FromImage($b); $g.Clear([Drawing.Color]::Teal); $g.Dispose(); $b.Save('C:\pics\anh.png'); $b.Dispose()
 'xin chao' | Set-Content C:\pics\bao-cao.txt; '<Project><A>1</A></Project>' | Set-Content C:\pics\du-an.csproj; 'dim a' | Set-Content C:\pics\ghi-chu.vbs
 $settings = @{ start_location = 'last_session'; onboarding_done = $true; onboarding_offered = $true; whats_new_auto = $false; update_auto = $false; open_folders_in_arke = $false; welcome_seen = $true; confirm_close_tabs = $false; tab_layout = 'horizontal'; language = 'vi'; preview_pane = $true; pinned = @('C:\viec', 'C:\pics') }

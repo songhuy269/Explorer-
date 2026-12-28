@@ -60,17 +60,3 @@ jobs:
         run: |
           choco install brave -y --no-progress | Select-Object -Last 3
           Expand-Archive old.zip o; Expand-Archive new.zip x; ./ui.ps1 -Exe (Get-ChildItem x\SH_v*.exe).FullName -Old (Get-ChildItem o\SH_v*.exe).FullName -Name ui
-  alone:
-    runs-on: windows-latest
-    timeout-minutes: 60
-    steps:
-      - uses: actions/checkout@v4
-        with: { ref: sh-015, persist-credentials: false }
-      - uses: Swatinem/rust-cache@v2
-        with: { shared-key: sh-tests, save-if: false }
-      - shell: bash
-        run: |
-          cargo test --locked -p arke-platform --lib -- --exact windows::menu::tests::the_next_menu_makes_no_new_windows 2>&1 | tail -12
-          for t in tests::tags::a_tag_leaves_a_tiles_name_in_the_middle tests::preview_info::wide_preview_pane_keeps_the_name_beside_the_actions tests::menu_parts::pinned_rows_that_are_gone_keep_their_places tests::menu_parts::a_submenu_left_filling_with_nothing_goes tests::menu_parts::a_submenu_left_filling_that_repeats_rows_goes; do
-            echo "== $t"; cargo test --locked -p arke-app --lib -- --exact $t 2>&1 | grep -v -i "compiling\|warning" | tail -12
-          done
