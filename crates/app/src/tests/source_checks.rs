@@ -826,7 +826,18 @@ const DROPS: &[(&str, usize, usize, &str)] = &[
         "the path bar: \"...\", and a folder in the bar or its menu",
     ),
     ("explorer/view.rs", 0, 1, "the list's background"),
-    ("explorer/view/list.rs", 0, 2, "a row and a tile"),
+    (
+        "explorer/tagging/list.rs",
+        1,
+        1,
+        "a tag in the list: files get it; the tags reordered",
+    ),
+    (
+        "explorer/view/list.rs",
+        1,
+        2,
+        "a row and a tile; a tag let go on an item",
+    ),
     (
         "explorer/view/photos.rs",
         0,
@@ -1909,6 +1920,10 @@ const NOT_DRAWN: &[(&str, &str)] = &[
     (
         "saved_workspaces.rs GlobalWorkspaces",
         "holds the WorkspaceStore entity, which views follow",
+    ),
+    (
+        "tags.rs GlobalTags",
+        "holds the TagStore entity, which views follow",
     ),
     (
         "search_history.rs GlobalHistory",

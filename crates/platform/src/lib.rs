@@ -34,6 +34,7 @@ pub mod op_summary;
 pub mod paths;
 pub mod photo_add;
 pub mod shell_new;
+pub mod tag_mark;
 pub mod takeover;
 pub mod tray;
 pub mod types;

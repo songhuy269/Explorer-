@@ -836,6 +836,7 @@ const fn op_icon(op: Op) -> Icon {
         Op::Ask { .. } => Icon::Menu,
         Op::Recycle | Op::DeletePermanently => Icon::Trash,
         Op::AddToShelf => Icon::Shelf,
+        Op::AddTag => Icon::Tag,
         Op::OpenWith => Icon::OpenWith,
         Op::AddFavorite | Op::MoveFavorite => Icon::Pin,
         Op::Nothing
@@ -1439,9 +1440,11 @@ pub(crate) enum Edges {
 /// How thick the bands at a favorite's edges are that add to the favorites, in unscaled pixels.
 const EDGE_BAND: f32 = 6.;
 
-/// What a place adds to a collection it owns, which only it can do: dropped files to the shelf,
-/// dragged folders and programs to the favorites.
+/// What a place takes into something it owns, which only it can do: dropped files to the shelf,
+/// dragged folders and programs to the favorites, items to tag.
 pub(crate) enum Added {
+    /// The items to tag.
+    Tagged(Vec<PathBuf>),
     /// The paths, each with whether it is a folder (when known).
     Shelf(Vec<(PathBuf, bool)>),
     /// The paths, each with whether it is a folder, and where the insertion mark shows.
@@ -2093,6 +2096,11 @@ fn dropped(
             let items = shelf_items(cx);
             add.as_ref()(Added::Shelf(items), window, cx);
         }
+        (Op::AddTag, Some(add)) => {
+            finish_drop(cx);
+            let items = Arc::unwrap_or_clone(drag.paths);
+            add.as_ref()(Added::Tagged(items), window, cx);
+        }
         (Op::AddFavorite, Some(add)) => {
             finish_drop(cx);
             let at = match decision.highlight {
@@ -2109,7 +2117,7 @@ fn dropped(
                 .collect();
             add.as_ref()(Added::Favorites { items, at }, window, cx);
         }
-        (Op::AddToShelf | Op::AddFavorite, None) => {}
+        (Op::AddToShelf | Op::AddTag | Op::AddFavorite, None) => {}
         _ => {
             if let Some(runner) = runner {
                 let dest = dest.as_deref().map(Path::to_path_buf);
@@ -2565,6 +2573,7 @@ pub(crate) fn apply(
         Op::Nothing
         | Op::WaitForShortcut
         | Op::AddToShelf
+        | Op::AddTag
         | Op::AddFavorite
         | Op::MoveFavorite
         | Op::KeepFavorite

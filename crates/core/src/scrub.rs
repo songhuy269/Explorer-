@@ -104,6 +104,7 @@ const KNOWN: &[&str] = &[
     "session.json",
     "settings.json",
     "shelf.json",
+    "tags.jsonl",
     "workspaces.json",
 ];
 

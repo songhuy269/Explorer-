@@ -35,6 +35,7 @@ pub mod pdf;
 pub mod recent;
 pub mod secrets;
 pub mod system;
+pub mod tag_mark;
 pub mod templates;
 pub mod terminal;
 pub mod thumbnailer;
