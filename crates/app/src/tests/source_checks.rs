@@ -1184,6 +1184,14 @@ const SHARED_STATE: &[(&str, &str)] = &[
         "which extensions have no icon of their own; as `THUMBNAILS`",
     ),
     (
+        "media.rs SMALL_ART",
+        "which decoded images are an icon Windows has only small; as `PREVIEW_IMAGES`",
+    ),
+    (
+        "platform/windows.rs WINDOWS_10",
+        "asked of Windows once; it doesn't change while the app runs",
+    ),
+    (
         "media.rs PREVIEW_IMAGES",
         "which decoded images are a photo's EXIF preview; changes with the media store's images, \
          whose events redraw the views that draw them",

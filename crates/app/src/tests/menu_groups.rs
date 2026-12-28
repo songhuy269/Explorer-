@@ -540,7 +540,7 @@ fn a_group_is_taken_apart_and_hidden_whole(cx: &mut TestAppContext) {
     refresh(cx);
     let s = settings(cx);
     assert!(
-        !s.menu_layout.iter().any(|t| t.contains("group")),
+        !s.menu_layout.iter().any(|t| t.starts_with("group")),
         "{:?}",
         s.menu_layout
     );

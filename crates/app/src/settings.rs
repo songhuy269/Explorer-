@@ -1566,7 +1566,8 @@ impl Default for Settings {
             show_extensions: true,
             show_thumbnails: true,
             network_thumbnails: true,
-            status_marks: true,
+            // SH: off until asked for: it asks Git and other programs about every folder shown.
+            status_marks: cfg!(test),
             tags: Vec::new(),
             tags_on: true,
             tag_names: false,

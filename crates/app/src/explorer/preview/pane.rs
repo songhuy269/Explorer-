@@ -1532,7 +1532,12 @@ impl PreviewPane {
         clippy::too_many_lines,
         reason = "Layouts for each kind (no selection, archive, folder, other) are kept together for easy comparison"
     )]
-    fn preview_column(&self, pane: gpui::Div, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+    fn preview_column(
+        &self,
+        pane: gpui::Div,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         // The text drawn below is placed anew.
         self.previewer.pane_select.begin_frame();
         let Some(preview) = &self.preview else {
