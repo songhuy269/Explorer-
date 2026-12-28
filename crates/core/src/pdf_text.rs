@@ -411,7 +411,7 @@ enum Font<'a> {
     /// A composite font with a `/ToUnicode` CMap, and the named encoding it has besides, for text
     /// the CMap doesn't cover.
     Codes {
-        unicode: Encoding<'a>,
+        unicode: CMap,
         named: Option<Encoding<'a>>,
     },
     /// No `/ToUnicode`: the font's encoding alone.
@@ -423,10 +423,11 @@ impl<'a> Font<'a> {
     ///
     /// The `/ToUnicode` CMap comes first, as in the viewers' own search: a subset font's
     /// `/Encoding` often names glyphs after nothing but their number, and the text is only in the
-    /// CMap. `lopdf` looks at the CMap only when there is no `/Encoding` (#2970).
+    /// CMap. `lopdf` looks at the CMap only when there is no `/Encoding`, and gives up on one
+    /// written a little differently than usual (#2970), so it is read here ([`CMap`]).
     fn read(doc: &'a Document, font: &'a Dictionary) -> Option<Self> {
         let encoding = || font.get_font_encoding_with_limit(doc, MAX_STREAM).ok();
-        let Some(unicode) = to_unicode(doc, font) else {
+        let Some(mut unicode) = CMap::of(doc, font) else {
             return encoding().map(Self::Encoded);
         };
         let is = |key: &[u8], names: &[&[u8]]| {
@@ -435,19 +436,26 @@ impl<'a> Font<'a> {
                 .is_ok_and(|name| names.contains(&name))
         };
         if is(b"Subtype", &[b"Type0"]) {
-            // Identity says nothing more than the CMap, which would be parsed again for it.
-            let named = (!is(b"Encoding", &[b"Identity-H", b"Identity-V"]))
-                .then(encoding)
-                .flatten()
-                .filter(|e| matches!(e, Encoding::SimpleEncoding(_)));
+            // Identity says nothing more than the CMap, only that every code is two bytes, which
+            // some writers' CMaps get wrong.
+            if is(b"Encoding", &[b"Identity-H", b"Identity-V"]) {
+                unicode.spaces.clear();
+                let named = None;
+                return Some(Self::Codes { unicode, named });
+            }
+            let named = encoding().filter(|e| matches!(e, Encoding::SimpleEncoding(_)));
             return Some(Self::Codes { unicode, named });
         }
         let encoding = encoding();
         let bytes = (0..=u8::MAX)
             .map(|byte| {
-                byte_in(&unicode, byte)
-                    .or_else(|| Document::decode_text(encoding.as_ref()?, &[byte]).ok())
-                    .unwrap_or_default()
+                let mut text = String::new();
+                if !unicode.say(u32::from(byte), &mut text)
+                    && let Some(encoding) = &encoding
+                {
+                    text = Document::decode_text(encoding, &[byte]).unwrap_or_default();
+                }
+                text
             })
             .collect();
         Some(Self::Bytes(bytes))
@@ -469,18 +477,9 @@ impl<'a> Font<'a> {
                 }
             }
             Self::Codes { unicode, named } => {
-                let text = decoded(unicode);
-                let whole = text
-                    .as_ref()
-                    .is_some_and(|t| !t.contains(char::REPLACEMENT_CHARACTER));
-                let text = if whole {
-                    text
-                } else {
-                    named.as_ref().and_then(decoded).or(text)
-                };
-                if let Some(text) = text {
-                    add(&text);
-                }
+                let (text, whole) = unicode.decode(bytes);
+                let named = if whole { None } else { named.as_ref() };
+                add(&named.and_then(decoded).unwrap_or(text));
             }
             Self::Encoded(encoding) => {
                 if let Some(text) = decoded(encoding) {
@@ -491,35 +490,222 @@ impl<'a> Font<'a> {
     }
 }
 
-/// A font's `/ToUnicode` CMap.
-fn to_unicode<'a>(doc: &Document, font: &Dictionary) -> Option<Encoding<'a>> {
-    // `lopdf` reads the CMap only of a font without an `/Encoding`: this one has just the CMap.
-    let mut only = Dictionary::new();
-    only.set("Type", Object::Name(b"Font".to_vec()));
-    only.set("ToUnicode", font.get(b"ToUnicode").ok()?.clone());
-    let encoding = only.get_font_encoding_with_limit(doc, MAX_STREAM).ok()?;
-    match encoding {
-        Encoding::UnicodeMapEncoding(map) => Some(Encoding::UnicodeMapEncoding(map)),
-        _ => None,
+/// A font's `/ToUnicode` CMap: what its codes say. Only the mappings are looked at, whatever is
+/// written around them.
+#[derive(Default)]
+struct CMap {
+    /// By their first code; of those starting at the same one, the last holds.
+    maps: Vec<Mapped>,
+    /// The UTF-16 the mappings give, one after another.
+    units: Vec<u16>,
+    /// How long the codes are: the length in bytes of a range, its first and its last code.
+    spaces: Vec<(usize, u32, u32)>,
+}
+
+/// Codes `lo..=hi`: the first says `units[at..at + len]`, each further one a last unit one higher.
+struct Mapped {
+    lo: u32,
+    hi: u32,
+    at: usize,
+    len: usize,
+}
+
+/// What of a CMap's PostScript its mappings are made of.
+enum CMapToken<'a> {
+    /// `<…>`: the bytes.
+    Hex(Vec<u8>),
+    Open,
+    Close,
+    Word(&'a [u8]),
+}
+
+impl CMap {
+    /// `None` if `font` has none, or one that maps nothing.
+    fn of(doc: &Document, font: &Dictionary) -> Option<Self> {
+        let stream = font
+            .get_deref(b"ToUnicode", doc)
+            .and_then(Object::as_stream)
+            .ok()?;
+        let bytes = stream.decompressed_content_with_limit(MAX_STREAM).ok()?;
+        let map = Self::parse(&bytes);
+        (!map.maps.is_empty()).then_some(map)
+    }
+
+    fn parse(bytes: &[u8]) -> Self {
+        let mut map = Self::default();
+        let mut rest = bytes;
+        // The section read, the codes read in it that wait for what they say, and in a list of
+        // one text for each code of a range, how many have theirs.
+        let mut section: &[u8] = b"";
+        let mut codes: Vec<Vec<u8>> = Vec::new();
+        let mut listed: Option<u32> = None;
+        while let Some(token) = cmap_token(&mut rest) {
+            match token {
+                CMapToken::Word(word) => {
+                    if word.starts_with(b"begin") || word.starts_with(b"end") {
+                        section = word;
+                        listed = None;
+                    }
+                    // Else a glyph's name, which says no text.
+                    codes.clear();
+                }
+                CMapToken::Open => listed = Some(0),
+                CMapToken::Close => {
+                    codes.clear();
+                    listed = None;
+                }
+                CMapToken::Hex(text) => match (section, codes.as_slice(), &mut listed) {
+                    (b"begincodespacerange", [first], _) => {
+                        if (1..=4).contains(&first.len()) {
+                            map.spaces.push((first.len(), code(first), code(&text)));
+                        }
+                        codes.clear();
+                    }
+                    (b"beginbfchar", [one], _) => {
+                        map.add(code(one), code(one), &text);
+                        codes.clear();
+                    }
+                    (b"beginbfrange", [lo, hi], None) => {
+                        map.add(code(lo), code(hi), &text);
+                        codes.clear();
+                    }
+                    (b"beginbfrange", [lo, hi], Some(nth)) => {
+                        let at = code(lo).saturating_add(*nth);
+                        *nth += 1;
+                        if at <= code(hi) {
+                            map.add(at, at, &text);
+                        }
+                    }
+                    _ => codes.push(text),
+                },
+            }
+        }
+        map.maps.sort_by_key(|m| m.lo);
+        map
+    }
+
+    fn add(&mut self, lo: u32, hi: u32, text: &[u8]) {
+        let at = self.units.len();
+        // Two bytes a unit; one alone is a unit of its own.
+        let pairs = text.chunks(2);
+        self.units
+            .extend(pairs.map(|p| p.iter().fold(0, |unit, b| (unit << 8) | u16::from(*b))));
+        let len = self.units.len() - at;
+        self.maps.push(Mapped { lo, hi, at, len });
+    }
+
+    /// Appends what `code` says to `out`; false where that is nothing of use.
+    fn say(&self, code: u32, out: &mut String) -> bool {
+        let after = self.maps.partition_point(|m| m.lo <= code);
+        let Some(m) = after.checked_sub(1).map(|ix| &self.maps[ix]) else {
+            return false;
+        };
+        let units = &self.units[m.at..m.at + m.len];
+        let Some((last, before)) = units.split_last().filter(|_| code <= m.hi) else {
+            return false;
+        };
+        let Some(last) = u16::try_from(code - m.lo)
+            .ok()
+            .and_then(|step| last.checked_add(step))
+        else {
+            return false;
+        };
+        let start = out.len();
+        for c in char::decode_utf16(before.iter().copied().chain([last])) {
+            match c {
+                Ok('\0' | char::REPLACEMENT_CHARACTER | '\u{E000}'..='\u{F8FF}') | Err(_) => {
+                    out.truncate(start);
+                    return false;
+                }
+                Ok(c) => out.push(c),
+            }
+        }
+        true
+    }
+
+    /// What `bytes`, text in a composite font, say, and whether every code of theirs says
+    /// something.
+    fn decode(&self, mut bytes: &[u8]) -> (String, bool) {
+        let mut text = String::new();
+        let mut whole = true;
+        while !bytes.is_empty() {
+            let (one, rest) = bytes.split_at(self.length(bytes).min(bytes.len()));
+            if !self.say(code(one), &mut text) {
+                text.push(char::REPLACEMENT_CHARACTER);
+                whole = false;
+            }
+            bytes = rest;
+        }
+        (text, whole)
+    }
+
+    /// How many bytes the code at the start of `bytes` has: two unless the CMap says otherwise.
+    fn length(&self, bytes: &[u8]) -> usize {
+        let holds = |&&(len, lo, hi): &&(usize, u32, u32)| {
+            // Each byte is within its own bounds.
+            bytes.get(..len).is_some_and(|b| {
+                let within = |(n, b): (usize, &u8)| {
+                    let shift = 8 * (len - 1 - n);
+                    let bound = |code: u32| (code >> shift) & 0xFF;
+                    (bound(lo)..=bound(hi)).contains(&u32::from(*b))
+                };
+                b.iter().enumerate().all(within)
+            })
+        };
+        let fitting = self.spaces.iter().filter(holds).map(|space| space.0);
+        fitting.min().unwrap_or(2)
     }
 }
 
-/// What the CMap `unicode` says of `byte` in a simple font; `None` where it says nothing of use.
-fn byte_in(unicode: &Encoding<'_>, byte: u8) -> Option<String> {
-    let Encoding::UnicodeMapEncoding(map) = unicode else {
-        return None;
-    };
-    let code = u32::from(byte);
-    // Some writers give a simple font's codes as two bytes.
-    let units = map.get(code, 1).or_else(|| map.get(code, 2))?;
-    let text = String::from_utf16(&units).ok()?;
-    let says = |c: char| {
-        !matches!(
-            c,
-            '\0' | char::REPLACEMENT_CHARACTER | '\u{E000}'..='\u{F8FF}'
-        )
-    };
-    (!text.is_empty() && text.chars().all(says)).then_some(text)
+/// The number `bytes` are, of the last four of them.
+fn code(bytes: &[u8]) -> u32 {
+    bytes.iter().fold(0, |code, b| (code << 8) | u32::from(*b))
+}
+
+/// The next token of a CMap, taken off `rest`.
+fn cmap_token<'a>(rest: &mut &'a [u8]) -> Option<CMapToken<'a>> {
+    loop {
+        let all: &'a [u8] = rest;
+        let (&first, after) = all.split_first()?;
+        let upto = |end: &dyn Fn(u8) -> bool| {
+            let n = after.iter().position(|b| end(*b)).unwrap_or(after.len());
+            after.split_at(n)
+        };
+        match first {
+            b'%' => *rest = upto(&|b| matches!(b, b'\r' | b'\n')).1,
+            b'(' => *rest = upto(&|b| b == b')').1,
+            // A dictionary's.
+            b'<' if after.first() == Some(&b'<') => *rest = &after[1..],
+            b'<' => {
+                let (inside, end) = upto(&|b| b == b'>');
+                *rest = end;
+                let digits: Vec<u8> = inside
+                    .iter()
+                    .filter_map(|b| char::from(*b).to_digit(16))
+                    .filter_map(|digit| u8::try_from(digit).ok())
+                    .collect();
+                // A last digit alone counts as if a zero followed.
+                let pairs = digits.chunks(2);
+                let bytes = pairs.map(|p| (p[0] << 4) | p.get(1).unwrap_or(&0));
+                return Some(CMapToken::Hex(bytes.collect()));
+            }
+            b'[' => {
+                *rest = after;
+                return Some(CMapToken::Open);
+            }
+            b']' => {
+                *rest = after;
+                return Some(CMapToken::Close);
+            }
+            _ if first.is_ascii_alphabetic() => {
+                let word = all.iter().take_while(|b| b.is_ascii_alphanumeric());
+                let (word, end) = all.split_at(word.count());
+                *rest = end;
+                return Some(CMapToken::Word(word));
+            }
+            _ => *rest = after,
+        }
+    }
 }
 
 /// The fonts of this page and the last one, read once however many pages set text in them. The
@@ -962,6 +1148,25 @@ mod tests {
         assert_eq!(
             set_in(font("UniGB-UCS2-H"), "<0000> <FFFF>", cmap, "<4E2D6587>"),
             ["中文"]
+        );
+    }
+
+    /// CMaps as writers other than the usual ones put them: no space between the codes, comments,
+    /// a text for each code of a range, code lengths that don't fit the font.
+    #[test]
+    fn a_cmap_is_read_however_it_is_written() {
+        let font = || dictionary! { "Subtype" => "Type0", "Encoding" => "Identity-H" };
+        let cmap = "3 beginbfrange %<0001><0001><0058>\r<0001><0003>[<0041><00660069>\n<D835DC00>]<0010><0012><4E00>endbfrange\n2 beginbfchar<0020>/space<0021><42>endbfchar";
+        assert_eq!(
+            set_in(font(), "<00> <FF>", cmap, "<00010002000300120021>"),
+            ["Afi\u{1D400}\u{4E02}B"]
+        );
+        // One and two bytes long, each in its own range.
+        let mixed = dictionary! { "Subtype" => "Type0", "Encoding" => "GBK-EUC-H" };
+        let cmap = "2 beginbfchar\n<41> <0041>\n<B0A1> <554A>\nendbfchar";
+        assert_eq!(
+            set_in(mixed, "<00> <80>\n<8140> <FEFE>", cmap, "<41B0A141>"),
+            ["A啊A"]
         );
     }
 
