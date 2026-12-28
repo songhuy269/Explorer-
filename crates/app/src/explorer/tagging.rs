@@ -15,7 +15,7 @@ mod search;
 mod sticking;
 
 pub(super) use colors::{OnPick, Pick, color_row};
-pub(super) use list::{TagDrag, bind_keys};
+pub(super) use list::{TagDrag, bind_keys, tag_over};
 pub(super) use search::{Among, TagSearch, find};
 pub(super) use sticking::carried;
 
