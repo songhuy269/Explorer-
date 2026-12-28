@@ -39,6 +39,8 @@ mod mft;
 #[cfg(windows)]
 mod power;
 #[cfg(windows)]
+mod removal;
+#[cfg(windows)]
 pub mod sec;
 #[cfg(windows)]
 mod server;
