@@ -4111,6 +4111,22 @@ access.move_tiles:
   it: A
   pl: K
   uk: П
+access.move_group:
+  en: "U"
+  zh-TW: "U"
+  zh-CN: "U"
+  de: "V"
+  es: "P"
+  pt-BR: "-"
+  ja: "U"
+  ru: "Г"
+  fr: "-"
+  ko: "U"
+  th: "U"
+  vi: U
+  it: "-"
+  pl: G
+  uk: Г
 access.change_icon:
   en: "G"
   zh-TW: "G"

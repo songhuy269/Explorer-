@@ -45,6 +45,7 @@ use gpui::px;
 
 mod actions;
 mod favorites;
+mod groups;
 mod layout;
 mod menu;
 mod pin_drag;
@@ -87,6 +88,22 @@ pub(super) enum SidebarAction {
     MoveToList(PathBuf),
     /// Move a pinned list entry up to the tiles.
     MoveToTiles(PathBuf),
+    /// "Move to group ›" of a favorite (#1272): its submenu has the groups, "No group" and
+    /// "New group…".
+    GroupsFor(PathBuf),
+    /// Moves a favorite into the group of this name, or out of the one it is in (`None`); `now`:
+    /// it is in that one, so the row is checked and does nothing.
+    MoveToGroup {
+        path: PathBuf,
+        group: Option<String>,
+        now: bool,
+    },
+    /// Makes a group with the favorite in it, its title at once a box to name it in.
+    NewGroup(PathBuf),
+    /// Names a group in place.
+    RenameGroup(String),
+    /// Takes a group apart: its favorites stay, in none.
+    DeleteGroup(String),
     /// "Show all as list" in the Favorites heading's menu, checked while every favorite is a row
     /// of the list (`true`): picked, they all go to the list, or back to the tiles (#924).
     FavoritesAsList(bool),
@@ -509,7 +526,7 @@ pub(crate) struct Sidebar {
     pub(super) rail_below_scroll: gpui::ScrollHandle,
     /// The mapped drive or network place being renamed in place.
     pub(super) place_rename: Option<super::place_rename::PlaceRename>,
-    /// The favorite being renamed in place (#259).
+    /// The favorite, or the group of them, being renamed in place (#259, #1272).
     pub(super) favorite_rename: Option<FavoriteRename>,
     /// The pinned tab being renamed in place.
     pub(super) tab_rename: Option<super::tab_rename::TabRename>,
@@ -543,6 +560,8 @@ pub(crate) struct Sidebar {
     pub(super) grid_height: std::cell::Cell<Option<f32>>,
     /// A section heading was just clicked: its chevron turns and, expanding, its rows drop in.
     pub(super) section_cue: (Option<crate::settings::SidebarSection>, crate::motion::Cue),
+    /// A group's title was just clicked (its name): the same for its favorites.
+    pub(super) group_cue: (Option<String>, crate::motion::Cue),
     /// The Shelf row was just clicked: the same for its items.
     pub(super) shelf_cue: crate::motion::Cue,
     /// A cue drawn in the sidebar is still playing: the sidebar's `render` asks for the next
@@ -620,6 +639,7 @@ impl Sidebar {
             tiles_item: std::cell::Cell::new(0),
             grid_height: std::cell::Cell::new(None),
             section_cue: (None, crate::motion::Cue::default()),
+            group_cue: (None, crate::motion::Cue::default()),
             shelf_cue: crate::motion::Cue::default(),
             frame_wanted: std::cell::Cell::new(false),
             keys: super::sidebar_keys::SidebarKeys::default(),

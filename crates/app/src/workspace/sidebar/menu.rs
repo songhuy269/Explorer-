@@ -84,6 +84,7 @@ pub(super) const fn place_entry(action: &SidebarAction) -> Option<&'static str> 
     use SidebarAction as A;
     Some(match action {
         A::MoveToList(_) | A::MoveToTiles(_) => "move_place",
+        A::GroupsFor(_) => "move_group",
         // Its name and its icon: how it looks in the sidebar.
         A::RenamePlace(_) | A::RenameFavorite(_) | A::ChooseIcon(_) | A::ResetIcon(_) => {
             "rename_place"
@@ -134,7 +135,10 @@ pub(super) const fn menu_glyph(action: &SidebarAction) -> Option<Icon> {
         A::MoveToList(_) => Icon::ViewList,
         A::MoveToTiles(_) => Icon::ViewGrid,
         A::HidePlace(_) | A::HideHomePart(_) => Icon::EyeOff,
-        A::RenamePlace(_) | A::RenameFavorite(_) | A::RenameTab(_) => Icon::Rename,
+        A::GroupsFor(_) => Icon::Folder,
+        A::RenamePlace(_) | A::RenameFavorite(_) | A::RenameTab(_) | A::RenameGroup(_) => {
+            Icon::Rename
+        }
         A::ChooseIcon(_) => Icon::Image,
         A::ResetIcon(_) => Icon::Undo,
         A::ShelfToHere { is_move: false } => Icon::Copy,
@@ -151,9 +155,10 @@ pub(super) const fn menu_glyph(action: &SidebarAction) -> Option<Icon> {
         | A::ShelfRemove(_)
         | A::ShelfClear
         | A::CloseTab(_)
-        | A::CloseSide(_) => Icon::Close,
+        | A::CloseSide(_)
+        | A::DeleteGroup(_) => Icon::Close,
         A::DuplicateTab(_) => Icon::TabNew,
-        A::NewTab => Icon::Plus,
+        A::NewTab | A::NewGroup(_) => Icon::Plus,
         A::OpenWorkspaces | A::SaveWorkspace => Icon::Workspaces,
         A::OpenCommandPalette => Icon::Bolt,
         A::TabsToSide => Icon::TabsSide,
@@ -196,6 +201,7 @@ pub(super) const fn menu_glyph(action: &SidebarAction) -> Option<Icon> {
         | A::CloseTabsAfter(_)
         | A::CloseDuplicateTabs
         | A::OpenWorkspace { .. }
+        | A::MoveToGroup { .. }
         | A::MoreWorkspaces => return None,
     })
 }
@@ -220,7 +226,8 @@ fn access_name(label: &str, action: &SidebarAction) -> Option<&'static str> {
         A::RestoreAllRecycled => "restore_all",
         A::MoveToList(_) => "move_list",
         A::MoveToTiles(_) => "move_tiles",
-        A::RenamePlace(_) | A::RenameFavorite(_) => "rename",
+        A::GroupsFor(_) => "move_group",
+        A::RenamePlace(_) | A::RenameFavorite(_) | A::RenameGroup(_) => "rename",
         A::DisconnectDrive(_) => "disconnect",
         A::EjectDrive(_) => "eject",
         A::FormatDrive(_) => "format",
@@ -265,6 +272,9 @@ fn access_name(label: &str, action: &SidebarAction) -> Option<&'static str> {
         | A::RenameFolder(_)
         | A::DeleteFolder { .. }
         | A::PasteInto(_)
+        | A::MoveToGroup { .. }
+        | A::NewGroup(_)
+        | A::DeleteGroup(_)
         | A::MapDrive
         | A::RemoveRecent(_)
         | A::SetSidebarPeek(_)
@@ -327,12 +337,18 @@ const fn menu_group(action: &SidebarAction) -> u8 {
         | A::TogglePinFile(_)
         | A::MoveToList(_)
         | A::MoveToTiles(_)
+        | A::GroupsFor(_)
+        | A::MoveToGroup { .. }
         | A::RenamePlace(_)
         | A::RenameFavorite(_)
         | A::ChooseIcon(_)
         | A::ResetIcon(_)
         | A::HidePlace(_)
         | A::HideHomePart(_) => 1,
+        // Below the groups a favorite can go to.
+        A::NewGroup(_) => 33,
+        // A group's own menu.
+        A::RenameGroup(_) | A::DeleteGroup(_) => 34,
         // The Recycle Bin row's own commands, a group of their own between opening and the
         // favorites' rows; a recent file's own row, after its properties (in another menu).
         A::EmptyRecycleBin | A::RestoreAllRecycled | A::RemoveRecent(_) => 13,
@@ -388,7 +404,9 @@ const fn menu_group(action: &SidebarAction) -> u8 {
 pub(super) const fn menu_checked(action: &SidebarAction) -> bool {
     matches!(
         action,
-        SidebarAction::ToggleFollow(true) | SidebarAction::FavoritesAsList(true)
+        SidebarAction::ToggleFollow(true)
+            | SidebarAction::FavoritesAsList(true)
+            | SidebarAction::MoveToGroup { now: true, .. }
     )
 }
 
@@ -480,6 +498,7 @@ const fn works_without_folder(action: &SidebarAction) -> bool {
         SidebarAction::TogglePin(_)
             | SidebarAction::MoveToList(_)
             | SidebarAction::MoveToTiles(_)
+            | SidebarAction::GroupsFor(_)
             | SidebarAction::RenameFavorite(_)
             | SidebarAction::ChooseIcon(_)
             | SidebarAction::ResetIcon(_)
@@ -510,13 +529,24 @@ fn look_rows(path: &Path, settings: &Settings) -> Vec<SidebarRow> {
     rows
 }
 
-/// The menu of a file outside the file list: a recent file on Home, or (`favorite`) a favorite
-/// that is a file (#348), each with a row only it has. "Open file location" goes to the file in
-/// Arke, as the same row does for a shortcut in the file list (File Explorer's rows say "Windows
-/// File Explorer").
+/// "Move to group ›" of the favorite at `path` (#1272), in the sidebar, which shows the groups:
+/// Home's cards don't have it.
+fn group_row(path: &Path, at: MenuFor) -> Option<SidebarRow> {
+    (at == MenuFor::Favorite).then(|| {
+        row(
+            t!("sidebar.move_to_group"),
+            SidebarAction::GroupsFor(path.to_path_buf()),
+        )
+    })
+}
+
+/// The menu of a file outside the file list: a recent file on Home, or (`favorite`, where it was
+/// opened) a favorite that is a file (#348), each with a row only it has. "Open file location"
+/// goes to the file in Arke, as the same row does for a shortcut in the file list (File Explorer's
+/// rows say "Windows File Explorer").
 pub(in crate::workspace) fn file_menu(
     path: &Path,
-    favorite: bool,
+    favorite: Option<MenuFor>,
     settings: &Settings,
 ) -> Vec<SidebarRow> {
     let path = path.to_path_buf();
@@ -541,7 +571,8 @@ pub(in crate::workspace) fn file_menu(
             SidebarAction::TogglePinFile(path.clone()),
         ),
     ]);
-    if favorite {
+    if let Some(at) = favorite {
+        items.extend(group_row(&path, at));
         items.extend(look_rows(&path, settings));
     }
     items.extend([
@@ -556,7 +587,7 @@ pub(in crate::workspace) fn file_menu(
             SidebarAction::MoreOptions(path.clone()),
         ),
     ]);
-    if !favorite {
+    if favorite.is_none() {
         items.push(row(
             t!("menu.remove_recent"),
             SidebarAction::RemoveRecent(path),
@@ -643,7 +674,7 @@ impl Workspace {
         let shares = store.read(cx).state.get().net_places.clone();
         let favorite = matches!(at, MenuFor::Favorite | MenuFor::HomeFavorite);
         if favorite && settings.is_favorite_file(path) {
-            return file_menu(path, true, settings);
+            return file_menu(path, Some(at), settings);
         }
         // The place itself (a drive, a network place, a favorite), not a folder in its tree.
         let depth = match at {
@@ -706,6 +737,7 @@ impl Workspace {
                 SidebarAction::MoveToTiles(place.clone()),
             ));
         }
+        items.extend(group_row(path, at));
         if favorite {
             items.extend(look_rows(path, settings));
         } else if top && place_default_name(settings, &shares, places, path).is_some() {
@@ -1866,6 +1898,7 @@ mod tests {
             SidebarAction::TogglePin(path()),
             SidebarAction::MoveToList(path()),
             SidebarAction::MoveToTiles(path()),
+            SidebarAction::GroupsFor(path()),
             SidebarAction::RenameFavorite(path()),
             SidebarAction::ChooseIcon(path()),
             SidebarAction::ResetIcon(path()),
