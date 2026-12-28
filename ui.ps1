@@ -100,10 +100,10 @@ $s | Add-Member -Force favorite_groups @(@{ name = 'Cong viec'; collapsed = $fal
 [T]::Click($true); Start-Sleep 3; Shot 'menu' 0 0 1024 768 60; [T]::Keys(0x1B); Start-Sleep 1
 [T]::Go(372, 246); [T]::Click($true); Start-Sleep 2; [T]::Go(437, 652); [T]::Click($false); Start-Sleep 4
 $out = Get-Content C:\viec\ra.txt -ErrorAction SilentlyContinue; "   $out"; Check ("$out" -match 'bao-cao.txt') 'the own command ran on the file'
-[T]::Go(372, 246); [T]::Click($true); Start-Sleep 2; [T]::Go(420, 493); [T]::Click($false); Start-Sleep 2; Shot 'tags' 0 0 1024 768 60
-[T]::Keys(0x0D); Start-Sleep 2; [T]::Keys(0x1B); Start-Sleep 1; [T]::Go(600, 560); [T]::Click($false); Start-Sleep 2
+[T]::Go(372, 246); [T]::Click($true); Start-Sleep 2; [T]::Go(420, 493); [T]::Click($false); Start-Sleep 2; [T]::Go(693, 527); [T]::Click($false); Start-Sleep 2; Shot 'tags' 0 0 1024 768 60
+ [T]::Keys(0x1B); Start-Sleep 1; [T]::Go(600, 560); [T]::Click($false); Start-Sleep 2
 [T]::Go(735, 700); [T]::Click($false); Start-Sleep 2; Shot 'taglist' 0 0 1024 768 60; [T]::Keys(0x1B); Start-Sleep 1
-[T]::Go(470, 50); [T]::Click($false); Start-Sleep 1; Add-Type -AssemblyName System.Windows.Forms; [Windows.Forms.SendKeys]::SendWait('tag:Gap'); Start-Sleep 5; Shot 'tagsearch' 0 0 1024 768 60; [T]::Keys(0x1B); [T]::Keys(0x1B); Start-Sleep 1
+[T]::Go(470, 50); [T]::Click($false); Start-Sleep 1; Add-Type -AssemblyName System.Windows.Forms; [Windows.Forms.SendKeys]::SendWait('tag:Gap'); Start-Sleep 4; Shot 'tagsearch' 0 0 1024 768 60; [T]::Go(1010, 560); [T]::Keys(0x1B); [T]::Keys(0x1B); Start-Sleep 1; [T]::Go(692, 700); Check ((Get-Content "$dir\tags.jsonl" -Raw) -match 'bao-cao') 'the tag is kept'; [T]::Keys(0x1B); [T]::Keys(0x1B); Start-Sleep 1
 Get-ChildItem $dir | ForEach-Object Name
 "--- Explorer starts again"
 Stop-Process -Name explorer -Force; Start-Sleep 12; if (-not (Get-Process explorer -ErrorAction SilentlyContinue)) { Start-Process explorer; Start-Sleep 10 }
@@ -111,7 +111,7 @@ Select-String "$env:LOCALAPPDATA\SH\sh.log" -Pattern 'notification area icon' | 
 
 "--- a Brave tab, switched back and forth"
 Start-Process $h -ArgumentList '--url', 'https://example.com/'; Start-Sleep 25
-$n = @(Get-Process brave).Count; for ($i = 0; $i -lt 21; $i++) { Api '{"v":1,"cmd":"run","id":"next_tab"}' | Out-Null; Start-Sleep -m 600 }; Start-Sleep 2; Shot 'brave' 0 0 1024 768 55
+$n = @(Get-Process brave).Count; for ($i = 0; $i -lt 22; $i++) { Api '{"v":1,"cmd":"run","id":"next_tab"}' | Out-Null; Start-Sleep -m 600 }; Start-Sleep 2; Shot 'brave' 0 0 1024 768 55
 Check (@(Get-Process brave -ErrorAction SilentlyContinue).Count -ge 3) "Brave runs ($n)"; Check ([T]::IsWindowVisible([T]::ShMain())) 'SH is there'
 Start-Process $h -ArgumentList '--quit' -Wait; Start-Sleep 6; Check (@(Get-Process SH -ErrorAction SilentlyContinue).Count -eq 0) 'SH quit'
 Select-String "$env:LOCALAPPDATA\SH\sh.log" -Pattern 'panic|\[crash\]|ERROR|settled|WARN' | Select-Object -First 30 | ForEach-Object Line
