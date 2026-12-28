@@ -1357,6 +1357,15 @@ impl ContextMenu {
         })
     }
 
+    /// Test helper: the pin key of the row labelled `label` under "Show more options".
+    #[cfg(test)]
+    pub(crate) fn pin_of(&self, label: &str) -> Option<String> {
+        self.shell_children()?.iter().find_map(|e| match e {
+            MenuEntry::Item(i) if &*i.label == label => i.pin.clone(),
+            _ => None,
+        })
+    }
+
     /// Test helper: the items of Windows submenu `label` under "Show more options", and whether
     /// it is still left to fill when opened.
     #[cfg(test)]

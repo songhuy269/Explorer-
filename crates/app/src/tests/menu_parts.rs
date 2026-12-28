@@ -467,6 +467,93 @@ fn a_command_in_a_packaged_submenu_shows_on_its_own(cx: &mut TestAppContext) {
     *shell.menu_gate.lock() = None;
 }
 
+/// #3054: a command in the submenu of a packaged app's that the whole Windows menu leaves out (an
+/// antivirus' "Scan"), read beside it: pinned, it is in the main menu at once, and in the next
+/// menus, also where nothing is known of its source.
+#[gpui::test]
+fn a_command_in_a_submenu_beside_the_whole_menu_can_be_pinned(cx: &mut TestAppContext) {
+    const GUARD: &str = "{11111111-2222-3333-4444-99999999999D}";
+    const SCAN: &str = "Guard › Scan";
+    let fs = FakeFs::new();
+    fs.insert_dir(r"C:\p", vec![file("a.txt", 1)]);
+    let shell = shell_with_extensions();
+    let item = |id, label: &str| ShellMenuEntry::Item {
+        access: None,
+        id,
+        verb: None,
+        label: label.into(),
+        enabled: true,
+        checked: false,
+        default: false,
+        icon: None,
+    };
+    let guard = ShellMenuEntry::Submenu {
+        access: None,
+        label: "Guard".into(),
+        enabled: true,
+        icon: None,
+        children: vec![item(2, "Scan"), item(3, "Reputation")],
+        lazy: None,
+    };
+    shell
+        .extensions
+        .lock()
+        .push((MenuHandler::command(GUARD), vec![guard]));
+    *shell.packaged_types.lock() = vec![(GUARD.into(), vec!["*".into()])];
+    let (view, cx) = setup(cx, fs, Arc::clone(&shell), r"C:\p");
+    wait_until(cx, &view, "load", loaded(r"C:\p"));
+    let guard_in = |v: &Explorer| {
+        let menu = v.context_menu.open.as_ref();
+        menu.is_some_and(|m| m.more_options_labels().contains(&"Guard ›".to_owned()))
+    };
+
+    right_click(&view, cx, Some(0));
+    wait_until(cx, &view, "the submenu", guard_in);
+    view.update(cx, |v, cx| v.toggle_row_pin(SCAN, None, cx));
+    let rows = rows_above_more_options(&view, cx);
+    assert!(rows.contains(&"Scan".to_owned()), "at once: {rows:?}");
+    wait_for(cx, "owner not learned", |cx| owners(cx).contains_key(SCAN));
+    assert_eq!(owners(cx)[SCAN], format!("command:{GUARD}"));
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+
+    right_click(&view, cx, Some(0));
+    wait_until(cx, &view, "the submenu", guard_in);
+    let rows = rows_above_more_options(&view, cx);
+    assert!(rows.contains(&"Scan".to_owned()), "next: {rows:?}");
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+
+    // Taken for one of no source, or of one that isn't registered: only the menu itself has it.
+    for (owner, registered) in [("-", true), (&*format!("command:{GUARD}"), false)] {
+        set_owner(cx, SCAN, owner);
+        *shell.unregistered.lock() = if registered {
+            Vec::new()
+        } else {
+            vec![GUARD.into()]
+        };
+        // It comes last, once all the rest is in.
+        let (open_gate, gate) = flume::unbounded();
+        *shell.part_gate.lock() = Some(gate);
+        right_click(&view, cx, Some(0));
+        wait_until(cx, &view, "the whole menu", |v| {
+            let menu = v.context_menu.open.as_ref();
+            menu.is_some_and(|m| m.shell_state().0)
+        });
+        cx.run_until_parked();
+        drop(open_gate);
+        *shell.part_gate.lock() = None;
+        wait_until(cx, &view, "the submenu", |v| {
+            let menu = v.context_menu.open.as_ref();
+            menu.is_some_and(|m| m.parts_read() > 0)
+        });
+        let rows = rows_above_more_options(&view, cx);
+        assert!(rows.contains(&"Scan".to_owned()), "{owner}: {rows:?}");
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+    }
+}
+
 /// A pinned app command whose app is registered but whose source fails (its class doesn't read
 /// this time): the row drawn ahead is greyed when its source fails, not once the whole Windows menu
 /// is in, and the next menu doesn't have it. (An app that is gone altogether leaves no row:
