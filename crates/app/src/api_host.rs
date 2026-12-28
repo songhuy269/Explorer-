@@ -87,6 +87,17 @@ fn apply_api(cx: &mut App, services: &Services, action: api::Action) {
                 cx.activate(true);
             }
         }
+        api::Action::RenameText {
+            target,
+            text,
+            caret,
+        } => {
+            if let Some(host) = api_window(cx, target) {
+                let _ = host.update(cx, |workspace, _, cx| {
+                    workspace.api_rename_text(text, caret, cx);
+                });
+            }
+        }
         api::Action::Run { target, id } => {
             let Some(command) = commands::find(id) else {
                 return;

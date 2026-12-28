@@ -27,7 +27,8 @@ used. Feedback in [issues](https://github.com/Koimsurai/Arke/issues) is welcome.
 - File icons of Arke's own that tell about 40 kinds of file apart by shape; source code, PDF and
   scripts say what they are even in a list, and zip, rar and 7z differ in color. In the icons view
   they carry the icon of the app that opens the file in a corner. Types Arke has no icon for get
-  Windows' icon, or their extension on a page when Windows has none.
+  Windows' icon, or their extension on a page when Windows has none. "File icons" in Settings ›
+  Appearance draws files, folders and drives with Windows' own icons instead.
 - The Photos view (Ctrl+Shift+9) lays pictures out in close columns at their own shapes, none
   cropped, with the month on top and the years along the scrollbar.
 - The List view (Ctrl+Shift+5), as in File Explorer: small icons and names running down a column
@@ -69,9 +70,11 @@ used. Feedback in [issues](https://github.com/Koimsurai/Arke/issues) is welcome.
 - Drag a tab out to give it a window of its own, or drop files on a tab to copy or move them into
   its folder.
 - Favorites at the top of the sidebar and on Home, as tiles and a list, or all as a list ("Show
-  all as list" on the Favorites heading): add a folder or a tab from its menu, or drag it there,
-  and a file from its menu (a row of the list that opens it).
-  Drag them to reorder or out to remove them, and rename them without renaming the folder.
+  all as list" on the Favorites heading): add a folder or a tab from its menu, or drag it there. A
+  file is added from its menu, a program or a shortcut by dragging it too: a row of the list that
+  opens it.
+  Drag them to reorder or out to remove them, rename them without renaming the folder, and give
+  them an icon of their own from any picture, icon file or program ("Change icon…").
   Folders pinned to Quick Access in File Explorer show up in the list too. Their menus (and the
   drives' and places') open a folder in a tab, a window or a split pane, and
   paste into it. A folder of the tree is cut, renamed and deleted from its menu too, as in the file
@@ -80,12 +83,17 @@ used. Feedback in [issues](https://github.com/Koimsurai/Arke/issues) is welcome.
   coming and going as they are plugged in, or mounted by a program) and network locations, each with its own
   right-click menu (drives get eject, Format, Disk Cleanup and Properties). Settings › Sidebar and
   Home › Home, or a right click on its heading, hides any of those parts on its own (a hidden part
-  isn't built or read). The same card turns the page off: so does hiding the last part, or Home in the sidebar. While it is off nothing opens
+  isn't built or read). A click on a heading folds its part to one row that says how many items it
+  has. The same card turns the page off: so does hiding the last part, or Home in the sidebar. While it is off nothing opens
   it, and what would (a new window or tab, Win+E) opens the user folder.
-- Spring-loaded folders, and a shelf for collecting files from different folders.
+- Spring-loaded folders, and a shelf for collecting files from different folders. From the keyboard
+  too: "Show shelf", "Shelf: copy items here", "Shelf: move items here" and "Clear shelf" are in the
+  command palette and can be given keys.
 - One window by default: folders from other apps, Win+E and starting Arke again add a tab to the
   window you used last. Turn off "Single window" in Settings for a window each. Only a window on the
   virtual desktop you are on is used: with none there, a new window opens on it.
+- New windows can open on a folder you choose, and so can new tabs, each on its own (Settings › Tabs
+  and windows).
 - With "New windows open to: Last tabs", the windows open when you quit Arke (or Windows shuts
   down) come back with their tabs, in their order on the taskbar and stacked as they were. A window
   you close while others stay open isn't kept.
@@ -100,6 +108,10 @@ used. Feedback in [issues](https://github.com/Koimsurai/Arke/issues) is welcome.
 - A status row under the list: the item count, and for a selection its count and size, with the
   modified and created dates when it is one item. With folder sizes off, "Calculate size" works
   out just the selected folders', and the preview pane's folder size waits for a click too.
+- Rest the mouse on an item and the right end of that row says what it is: the whole name, the type,
+  a program's description and version, a picture's or video's size in pixels, the length, then size
+  and date. It never covers a file. The preview pane and Properties list a program's description,
+  version and company too.
 
 ## Arrange the window
 
@@ -111,19 +123,23 @@ used. Feedback in [issues](https://github.com/Koimsurai/Arke/issues) is welcome.
   or its edge dragged most of the way in; the column's edge drags it open again), which can open
   over the content when you rest the pointer at the window's left edge (off by default); the
   column has the same places (drives, Linux distributions, phones, cloud folders), and a favorite's
-  button has the favorite's right-click menu. Its
+  button, the Recycle Bin's and the Shelf's have their right-click menus. The Recycle Bin's icon
+  shows whether something is in it. Its
   sections collapse with a click on their heading, and the folder tree follows the folder you're
   in (also when it is a favorite, which stays the marked row, or on a mapped drive under
   Network); what it opens on the way stays open until you close it. The Recycle Bin and the Shelf are sections of their own, and network drives show how full
   they are like local ones. Any drive, the user folder, a cloud folder or a WSL distribution can be
-  hidden on its own from its menu. A favorite removed by mistake comes back with Undo, and the
+  hidden on its own from its menu, and "Edit layout" puts them in the order you like, which Home
+  and the path bar follow. A favorite removed by mistake comes back with Undo, and the
   Favorites heading's menu adds back Desktop, Downloads and Windows' other folders, wherever they
   are kept. In a narrow window Settings' categories turn to icons too, and resting the pointer on
   them shows their names.
 - Light, dark and dark gray themes, accent colors, and a background tint or image.
 - Interface scale from 80% to 150%, on top of Windows' own scale.
-- A command palette (Ctrl+Shift+P) for every command, and shortcuts you can change. "Invert
-  selection" is one of them, without a key until you give it one.
+- The text alone can be larger or smaller: it follows "Text size" in Windows' accessibility settings, or a size of its own. Rows, buttons and columns grow with it.
+- Any installed font for the interface, in any of its weights up to semibold.
+- A command palette (Ctrl+Shift+P) for every command, and shortcuts you can change: as many keys for
+  a command as you like. "Invert selection" is one of them, without a key until you give it one.
 
 ## Preview
 
@@ -135,6 +151,9 @@ used. Feedback in [issues](https://github.com/Koimsurai/Arke/issues) is welcome.
 - HEIC, AVIF and JPEG XL pictures show what Windows makes of them, as File Explorer does (it needs
   the codec for the format installed). A JPEG XL file's size is read from the file itself, for the
   Dimensions column and the preview's details.
+- A file of a type Arke doesn't know shows the picture its program makes for Windows, if one is
+  installed (CorelDRAW, CAD, fonts...), or its content when that is text (`.ahk`, `.csproj`,
+  `.vbs`...).
 - Text in a preview can be selected and copied.
 - Videos show a frame, PDFs their first page and EPUB books their cover as their thumbnail.
 - In the icons view a shortcut to a picture or video shows the target's thumbnail with the
@@ -142,8 +161,8 @@ used. Feedback in [issues](https://github.com/Koimsurai/Arke/issues) is welcome.
   server, a removable drive or online-only keeps the shortcut's icon.
 - The icons of programs and shortcuts are as big as thumbnails in the icons view, as in File
   Explorer, and as big as their name leaves room for in the photos view.
-- In the icons view a folder shows the pictures it holds on its icon, or frames of its videos (on
-  local drives).
+- In the icons view a folder shows the pictures it holds on its icon, or frames of its videos, or
+  else the type of a file in it; one with nothing in it looks empty (on local drives).
 - Quick Look zooms text, documents and PDF pages (Ctrl+wheel), and Space can go to another preview
   program, such as QuickLook, instead.
 
@@ -195,7 +214,7 @@ used. Feedback in [issues](https://github.com/Koimsurai/Arke/issues) is welcome.
 - While dragging, Shift moves, Ctrl copies and Ctrl+Shift makes shortcuts, on any drive, as in File
   Explorer; the drag card says so as soon as a key goes down or up.
 - Files dropped on a shortcut to a folder go into that folder, as in File Explorer; on a program or a
-  shortcut to one they open with it.
+  shortcut to one they open with it, and a script (`.bat`, `.py`, `.vbs`...) runs with them.
 - Batch rename, "Move to new folder", and a move/copy/shortcut menu when you drag with the right mouse
   button or drop with Alt held.
 - A rename the system refuses (a name taken, a file in use) brings the rename box back with what you
@@ -240,6 +259,13 @@ used. Feedback in [issues](https://github.com/Koimsurai/Arke/issues) is welcome.
   Explorer, browsers, VS Code) get them straight from there; for the others Arke downloads the files
   (up to 4 GB) as you let go, with progress and Cancel.
 - OneDrive and other cloud folders with sync status. Previews never download online-only files.
+- In a Git or Subversion working copy, a mark after the name of what was changed, added, isn't under
+  version control yet or has a conflict, in every view; a folder has the mark of what is in it. Arke
+  reads the records itself, so neither program has to be installed, and unchanged items have none.
+- What other programs mark files with in File Explorer (Google Drive's sync state, the lock of a
+  program that encrypts files) stands there too. Each program is asked in a process of its own: a
+  slow one delays only its own marks, and one that hangs is left out until Arke is started again.
+  Both kinds can be turned off in Settings › Browsing.
 - Phones, e-book readers, cameras and other devices connected by USB show under This PC: browse
   them, open files, copy and move to and from them, and rename, delete (for good, after asking) and
   make folders on them, as far as each device allows. What a device can't do (an iPhone or camera
@@ -248,6 +274,9 @@ used. Feedback in [issues](https://github.com/Koimsurai/Arke/issues) is welcome.
   Windows stops to read a whole device again (minutes on a full phone), the status bar says so
   instead of failing after a minute; the tab can go elsewhere meanwhile, and quitting Arke never
   leaves the device stuck until it is plugged in again.
+- Drives are drawn as what they are: a disk in the computer, one on a cable, a stick, a disc drive
+  with or without a disc (which goes by the disc's name), a mapped drive. Servers show what they
+  speak (SFTP, WebDAV, FTP). A drive that was given an icon in Windows keeps it.
 - A BitLocker drive that is locked has an Unlock button where its contents would be, which shows
   Windows' own dialog and opens the drive once it is unlocked.
 - A drive Windows can't read (an unformatted or damaged stick) is listed like File Explorer lists
@@ -278,6 +307,8 @@ used. Feedback in [issues](https://github.com/Koimsurai/Arke/issues) is welcome.
   File Explorer, whichever way they come out. RAR and the xz / bzip2 / zstd tars need Windows 11 (they use the
   libarchive built into it; 23H2 and later reads them all). The format is told by the file's first
   bytes, the extension only when they say nothing, so a compressed tar called `.tar` opens too.
+  Where only administrators may write, compressing and extracting ask for permission before they
+  start; the archive itself is read and written without it, and only the result is moved with it.
 
 ## Windows
 
@@ -292,19 +323,37 @@ used. Feedback in [issues](https://github.com/Koimsurai/Arke/issues) is welcome.
   soon as the menu opens, and Shift+right-click shows the whole Windows menu at once, extended
   commands included, as in File Explorer. Other programs' items are in the menu from the start, as they
   were the last time for that kind of item; one picked before Windows has answered runs as soon as it
-  has.
-  "Copy path" writes paths in quotes, as they are, or with forward slashes, as you choose.
+  has. The first menu of a type of file has the items every file's menu has; the ones that don't
+  apply leave once Windows has answered.
+  "Copy path" writes paths in quotes, as they are, or with forward slashes, as you choose. "Add to
+  Start menu", where the Windows menu has "Pin to Start", puts the item in the Start menu's list of
+  apps.
   Settings › Context menu › Customize menu order shows each kind of menu (a file's, a folder's, the
   empty space's, several items', in an archive, on a server or phone, a search result's, the
   sidebar's) as a right click shows it: drag its rows into one order shared by all of them, Cut,
   Copy, Rename and Delete out of the icon row or back, pinned commands of other programs among
   Arke's own, add or remove separators, and drag what you don't use into Hidden items. From the
   keyboard the menu (its icon-row buttons first) and Hidden items are one Tab stop each, with Add
-  separator between them, which adds the line below the row you were on: the arrows go from row to
+  group and Add separator between them; Add separator adds the line below the row you were on: the arrows go from row to
   row, Alt (or Shift+Alt) with Up or Down moves the row, and Space hides it or shows it again; a
-  screen reader reads each row's key as in the menus themselves. The menus of
+  screen reader reads each row's key as in the menus themselves. Add group makes a submenu of your
+  own, named as you like and opening beside its row as it does in the menu: drag items onto it or
+  between its rows, pinned commands of other programs too, and rename it or take it apart below it.
+  From the keyboard Right goes into it and Left back, Alt+Right puts a row into it, Alt+Left takes
+  it out and F2 renames it. A menu leaves out a group that has nothing for it. The menus of
   tabs, the title bar, the sidebar's headings, the Recycle Bin page and the path bar keep their own
   order.
+- Custom commands (Settings › Context menu): your own programs and scripts, run on what is selected.
+  Each has a name and a command line, and shows for files (all, or the types you list), folders, the
+  empty space of a folder, or any of these. It is in the context menus, where you can move or hide it
+  as any entry, in the command palette, and takes a shortcut in Settings › Keyboard shortcuts.
+  In the command line `{sources}` is every selected item, `{file}` the item (the command then only
+  shows with one selected), `{dir}` the folder they are in and `{list}` a text file with one path a
+  line; each path is quoted for you. On empty space the item is the folder itself. `.exe`, `.bat`,
+  `.cmd` and `.ps1` files work, programs on the PATH by name, and variables such as
+  `%LOCALAPPDATA%`. Arke starts the program in that folder and is done with it. Nothing runs a
+  command by itself, and importing settings lists the commands in the file and adds them only when
+  you say so.
 - Optionally (experimental) open folders in Arke instead of File Explorer (folders opened from other
   apps included), also "Show in folder" from browsers and "Open file location" from other apps. File
   Explorer you start yourself (Win+E, the taskbar, Start) stays File Explorer unless you also turn on
@@ -314,8 +363,8 @@ used. Feedback in [issues](https://github.com/Koimsurai/Arke/issues) is welcome.
   so moving or deleting it never leaves folders that don't open, and renaming or moving Arke's exe
   on its drive while it runs is followed. See [what it changes](system-changes.md#open-folders-in-arke).
 - Launchers and scripts (Listary, ALTRun, AutoHotkey, PowerShell) can read Arke's windows, tabs and
-  selection, search the whole computer and open folders through one JSON interface
-  ([integration](integration.md)).
+  selection, search the whole computer or one folder, open folders and fill in the name being
+  typed while renaming, through one JSON interface ([integration](integration.md)).
 - Updates download quietly in the background and install the next time Arke restarts, never while
   files are being copied and never over a metered connection. One that can't be installed leaves the
   version you have in place, also when a security program takes the new version away.

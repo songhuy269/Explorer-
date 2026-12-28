@@ -16,7 +16,7 @@ use super::new_types::{NewList, new_rows};
 use super::{
     ContextMenu, EarlyMenu, KEYED, Label, MenuCommand, MenuEntry, MenuItem, OpenContextMenu,
     OpenExtendedContextMenu, OpenWithApp, ShellMenuEvent, action, checked_item, checked_item_if,
-    decorate, glyph_for, item, item_if, lab, lab_with, open_with_list, placeholder,
+    decorate, glyph_for, item, item_if, lab, lab_with, open_with_list, placeholder, text_row,
 };
 use crate::assets::Icon;
 use crate::explorer::drop_policy::{Choice, Offers, Transfer};
@@ -311,6 +311,7 @@ impl Explorer {
         if let Some(kept) = cloud {
             add_cloud_items(&mut entries, kept);
         }
+        add_custom_rows(&mut entries, self.custom_rows(&targets, cx), KEYED);
         let entries = as_set(entries, extended, cx);
         let place = targets
             .first()
@@ -364,19 +365,29 @@ impl Explorer {
             .iter()
             .position(|e| matches!(e, MenuEntry::Submenu { shell: true, .. }));
         // The pinned commands go where the layout puts them among Arke's rows (#1431).
-        if let Some(slot) = menu.shell_slot {
+        if menu.shell_slot.is_some() {
             let settings = &SettingsStore::global(cx).read(cx).settings;
+            let plan = crate::menu_layout::plan(
+                &settings.menu_layout,
+                &crate::custom_commands::keys(&settings.commands),
+                &settings.menu_pinned,
+            );
             // With Shift held what was turned off is there, as Arke's rows are (`as_set`).
             if !menu.extended {
-                let hidden = settings.menu_hidden.iter();
-                let names = hidden.filter_map(|hidden| crate::menu_layout::item_of(hidden));
+                let hidden = &settings.menu_hidden;
+                let names = (hidden.iter()).filter_map(|key| crate::menu_layout::item_of(key));
                 menu.hidden_items = names.map(str::to_owned).collect();
+                // What is in a submenu that is turned off is, too.
+                let pins = plan.iter().flat_map(|plan| {
+                    let is_off = |place| {
+                        let submenu = plan.submenu_at(place);
+                        submenu.is_some_and(|s| hidden.iter().any(|key| key == s.key))
+                    };
+                    plan.pins().iter().filter(move |(_, place)| is_off(*place))
+                });
+                (menu.hidden_items).extend(pins.map(|(key, _)| key.clone()));
             }
-            if let Some(plan) =
-                crate::menu_layout::plan(&settings.menu_layout, &settings.menu_pinned)
-            {
-                menu.place_pins(&plan, slot);
-            }
+            menu.pin_rows = super::submenus::PinRows::new(plan);
         }
         // The items of "More options" in the main menu, asked for as the menu opens whatever the
         // prefetch setting says: there is no submenu to open them from. Empty rows hold their
@@ -726,11 +737,7 @@ impl Explorer {
                 item(pin_label(pinned), None, C::TogglePin),
                 // The folder's own, as Alt+Enter with nothing selected; Windows' would open
                 // Explorer's dialog from "Show more options" otherwise.
-                item(
-                    lab("props", t!("menu.properties")),
-                    Some("Alt+Enter"),
-                    C::Properties,
-                ),
+                item(lab("props", t!("menu.properties")), KEYED, C::Properties),
                 MenuEntry::Separator,
                 // Windows background menu: New (file types), Open in Terminal, third-party items.
                 more_options(),
@@ -982,11 +989,7 @@ impl Explorer {
                 None,
                 C::RevealInExplorer,
             ),
-            item(
-                lab("props", t!("menu.properties")),
-                Some("Alt+Enter"),
-                C::Properties,
-            ),
+            item(lab("props", t!("menu.properties")), KEYED, C::Properties),
             MenuEntry::Separator,
             more_options(),
             MenuEntry::Separator,
@@ -1311,6 +1314,7 @@ fn pref_key(entry: &MenuEntry) -> Option<&'static str> {
             C::KeepOnDevice | C::FreeUpSpace => Some("cloud"),
             C::AddToShelf => Some("shelf"),
             C::MoveToNewFolder => Some("move_new_folder"),
+            C::Custom(key) => Some(key),
             _ => None,
         },
         MenuEntry::Submenu { shell: true, .. } => Some("more_options"),
@@ -1558,10 +1562,16 @@ fn menu_without(entries: Vec<MenuEntry>, left_out: fn(&MenuCommand) -> bool) -> 
 pub(super) fn as_set(entries: Vec<MenuEntry>, extended: bool, cx: &mut App) -> Vec<MenuEntry> {
     let store = SettingsStore::global(cx);
     let settings = &store.read(cx).settings;
-    let entries = match crate::menu_layout::plan(&settings.menu_layout, &settings.menu_pinned) {
+    let plan = crate::menu_layout::plan(
+        &settings.menu_layout,
+        &crate::custom_commands::keys(&settings.commands),
+        &settings.menu_pinned,
+    );
+    let entries = match plan {
         Some(plan) => {
             let rows = buttons_as_rows(entries, &plan, Some(&*cx));
-            crate::menu_layout::arrange(rows, &plan, order_slot, || MenuEntry::Separator)
+            let line = || MenuEntry::Separator;
+            crate::menu_layout::arrange(rows, &plan, order_slot, line, super::submenus::folded)
         }
         None => entries,
     };
@@ -1569,12 +1579,22 @@ pub(super) fn as_set(entries: Vec<MenuEntry>, extended: bool, cx: &mut App) -> V
     part_cloud_items(hide_entries(entries, hidden))
 }
 
-/// Removes entries disabled in settings, then tidies separators (none at the ends, no repeats).
+/// Removes entries disabled in settings, in the user's submenus too (one with nothing left goes as
+/// well), then tidies separators (none at the ends, no repeats).
 pub(super) fn hide_entries(entries: Vec<MenuEntry>, hidden: &[String]) -> Vec<MenuEntry> {
     let mut out: Vec<MenuEntry> = Vec::with_capacity(entries.len());
-    for entry in entries {
+    for mut entry in entries {
         if pref_key(&entry).is_some_and(|key| hidden.iter().any(|h| h == key)) {
             continue;
+        }
+        let own = entry.own_submenu().is_some();
+        if let MenuEntry::Submenu { children, .. } = &mut entry
+            && own
+        {
+            *children = hide_entries(std::mem::take(children), hidden);
+            if children.is_empty() {
+                continue;
+            }
         }
         let separator = matches!(entry, MenuEntry::Separator);
         if separator && out.last().is_none_or(|e| matches!(e, MenuEntry::Separator)) {
@@ -1589,6 +1609,42 @@ pub(super) fn hide_entries(entries: Vec<MenuEntry>, hidden: &[String]) -> Vec<Me
         out.pop();
     }
     out
+}
+
+/// The user's own commands `rows` (key and name, `Explorer::custom_rows`) as built: right above
+/// "More options", or in a group of their own at the end of a menu without it. Each has the icon
+/// its program last had there. `shortcut`: [`KEYED`] where the one it was given does the same, as
+/// it does for what is selected in the list.
+pub(super) fn add_custom_rows(
+    entries: &mut Vec<MenuEntry>,
+    rows: Vec<(&'static str, String)>,
+    shortcut: Option<&'static str>,
+) {
+    if rows.is_empty() {
+        return;
+    }
+    let rows = rows.into_iter().map(|(key, name)| {
+        let command = MenuCommand::Custom(key);
+        let icon = crate::menu_pin_looks::icon(key).map(crate::media::MenuIcon::new);
+        MenuEntry::Item(MenuItem {
+            glyph: glyph_for(command).filter(|_| icon.is_none()),
+            icon,
+            ..text_row(name.into(), shortcut, command, true)
+        })
+    });
+    let more = entries
+        .iter()
+        .position(|e| matches!(e, MenuEntry::Submenu { shell: true, .. }));
+    if let Some(at) = more {
+        entries.splice(at..at, rows);
+        return;
+    }
+    // The icon row stays last, with the line above it.
+    let at = match entries.as_slice() {
+        [.., MenuEntry::Separator, MenuEntry::Actions(_)] => entries.len() - 2,
+        _ => entries.len(),
+    };
+    entries.splice(at..at, std::iter::once(MenuEntry::Separator).chain(rows));
 }
 
 /// Items for cloud folders: "Always keep on this device" (checked when all are, click again to

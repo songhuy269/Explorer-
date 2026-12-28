@@ -36,7 +36,7 @@ use crate::assets::Icon;
 use crate::keynav::KeyStop as _;
 use crate::redraw::Stores;
 use crate::scrollbar::ScrollbarDrag;
-use crate::settings::{Accent, Settings, SettingsStore};
+use crate::settings::{Accent, NewTabAction, Settings, SettingsStore, StartLocation};
 use crate::text_input::TextInput;
 use crate::theme;
 
@@ -48,6 +48,7 @@ mod context_menu;
 mod exclude_box;
 mod files;
 mod general;
+mod own_commands;
 mod registry;
 mod reset;
 mod rows;
@@ -175,6 +176,8 @@ pub(crate) struct SettingsPanel {
     image_input: Entity<TextInput>,
     /// Installed fonts, listed in the background when the page opens.
     fonts: Rc<Vec<SharedString>>,
+    /// The chosen font and the weights it comes in, read in the background.
+    font_weights: (SharedString, Rc<Vec<(u16, String)>>),
     /// Selected category index.
     category: usize,
     /// Redraws the Search page now and then while it is open, so the index status follows the
@@ -196,6 +199,8 @@ pub(crate) struct SettingsPanel {
     app_input: Entity<TextInput>,
     /// The keyboard on the rows of the "Open with" programs (#836).
     menu_rows: super::menuprefs::RowKeys,
+    /// Context menu › Custom commands: the form, and the keyboard on the rows.
+    own_commands: own_commands::OwnCommands,
     /// Context menu › Customize menu order, while it is open: a page of its own over the Context
     /// menu page (#1431).
     pub(super) menu_editor: Option<super::menu_editor::Editor>,
@@ -274,12 +279,26 @@ pub(crate) struct SettingsPanel {
 pub(super) enum Browse {
     BackgroundImage,
     OpenWithProgram,
+    /// The program of the custom command being written.
+    CommandProgram,
     ImportSettings,
+    /// The folder new windows open on (#1841).
+    StartFolder,
+    /// The folder new tabs open on (#781).
+    NewTabFolder,
 }
 
 impl Browse {
     fn request(self, s: &Settings, downloads: Option<PathBuf>) -> crate::shell::PickRequest {
+        let folder_request = |folder: &Option<PathBuf>| crate::shell::PickRequest {
+            folders: true,
+            title: t!("settings.folder_to_open").into_owned(),
+            folder: folder.clone(),
+            ..Default::default()
+        };
         let (title, filter_name, patterns, folder) = match self {
+            Self::StartFolder => return folder_request(&s.start_folder),
+            Self::NewTabFolder => return folder_request(&s.new_tab_folder),
             Self::BackgroundImage => (
                 t!("settings.background_pick_title"),
                 t!("settings.filter_images"),
@@ -295,6 +314,12 @@ impl Browse {
                 "*.exe",
                 None,
             ),
+            Self::CommandProgram => (
+                t!("openwith.pick_title"),
+                t!("owncmd.filter"),
+                "*.exe;*.bat;*.cmd;*.ps1",
+                None,
+            ),
             // Exports land in Downloads, so start there.
             Self::ImportSettings => (
                 t!("backup.pick_title"),
@@ -304,6 +329,7 @@ impl Browse {
             ),
         };
         crate::shell::PickRequest {
+            folders: false,
             title: title.into_owned(),
             filter_name: filter_name.into_owned(),
             patterns: patterns.to_owned(),
@@ -314,10 +340,10 @@ impl Browse {
 
 /// Below this window width the category list shows icons only.
 fn nav_compact_below() -> gpui::Pixels {
-    crate::theme::scaled_px(1040.)
+    crate::theme::width_for_text(1040.)
 }
 fn nav_w() -> gpui::Pixels {
-    crate::theme::scaled_px(208.)
+    crate::theme::width_for_text(208.)
 }
 fn nav_w_compact() -> gpui::Pixels {
     crate::theme::scaled_px(56.)
@@ -638,20 +664,10 @@ impl Workspace {
             })
             .map(|p| p.path.clone());
         let request = what.request(&settings, downloads);
-        let shell = Arc::clone(&self.services.shell);
-        let owner = crate::explorer::Explorer::owner_from(window);
-        let (tx, rx) = flume::bounded(1);
-        crate::explorer::spawn_thread("pick-file", move || {
-            let _ = tx.send(shell.pick_file(&request, owner));
+        let shell = &self.services.shell;
+        crate::pick_file::pick_file(shell, request, window, cx, move |this, path, cx| {
+            this.picked(what, path, cx);
         });
-        cx.spawn(async move |this, cx| match rx.recv_async().await {
-            Ok(Ok(Some(path))) => {
-                let _ = this.update(cx, |this, cx| this.picked(what, path, cx));
-            }
-            Ok(Err(err)) => log::warn!("file dialog failed: {err}"),
-            _ => {}
-        })
-        .detach();
     }
 
     fn picked(&self, what: Browse, path: PathBuf, cx: &mut Context<Self>) {
@@ -661,6 +677,19 @@ impl Workspace {
                 if !s.open_with_extra.contains(&path) {
                     s.open_with_extra.push(path);
                 }
+            }),
+            Browse::CommandProgram => {
+                if let Some(panel) = self.settings_view() {
+                    let _ = panel.update(cx, |panel, cx| panel.command_program(&path, cx));
+                }
+            }
+            Browse::StartFolder => set(cx, |s| {
+                s.start_folder = Some(path);
+                s.start_location = StartLocation::Folder;
+            }),
+            Browse::NewTabFolder => set(cx, |s| {
+                s.new_tab_folder = Some(path);
+                s.new_tab = NewTabAction::Folder;
             }),
             // Imported even if the page closed meanwhile; only its note then goes nowhere.
             Browse::ImportSettings => backup::import_settings(path, self.settings_view(), cx),
@@ -859,6 +888,7 @@ impl SettingsPanel {
         let store = SettingsStore::global(cx);
         subscriptions.push(cx.observe_in(&store, window, |this, _, window, cx| {
             this.sync_accent_input(window, cx);
+            this.read_font_weights(cx);
             this.sync_text_boxes(window, cx);
             this.sync_exclude_box(window, cx);
             cx.notify();
@@ -918,6 +948,7 @@ impl SettingsPanel {
             },
             image_input,
             fonts: Rc::default(),
+            font_weights: Default::default(),
             category: 0,
             index_watch: None,
             hot_shown: RefCell::default(),
@@ -927,6 +958,7 @@ impl SettingsPanel {
             import_input,
             app_input,
             menu_rows: super::menuprefs::RowKeys::default(),
+            own_commands: own_commands::OwnCommands::new(cx),
             menu_editor: None,
             route_input,
             copy_input,
@@ -966,7 +998,42 @@ impl SettingsPanel {
             _subscriptions: subscriptions,
         };
         this.sync_backdrop_thumb(cx);
+        this.read_font_weights(cx);
         this
+    }
+
+    /// Reads which weights the chosen font comes in, when it is another than the one read last.
+    fn read_font_weights(&mut self, cx: &mut Context<Self>) {
+        let chosen = &SettingsStore::global(cx).read(cx).settings.font;
+        let family = if chosen.is_empty() {
+            theme::default_ui_font()
+        } else {
+            SharedString::from(chosen.clone())
+        };
+        if self.font_weights.0 == family {
+            return;
+        }
+        self.font_weights = (family.clone(), Rc::default());
+        let shell = Arc::clone(&self.shell);
+        let locale = rust_i18n::locale().to_string();
+        let (tx, rx) = flume::bounded(1);
+        let asked = family.clone();
+        crate::explorer::spawn_thread("font-weights", move || {
+            let _ = tx.send(shell.font_weights(&asked, &locale));
+        });
+        cx.spawn(async move |this, cx| {
+            let Ok(weights) = rx.recv_async().await else {
+                return;
+            };
+            let _ = this.update(cx, |this, cx| {
+                // Unless another font was chosen meanwhile.
+                if this.font_weights.0 == family {
+                    this.font_weights.1 = Rc::new(weights);
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
     }
 
     /// Opens or closes the expanding card `id`.
@@ -977,10 +1044,14 @@ impl SettingsPanel {
         cx.notify();
     }
 
-    /// Esc: an open dropdown closes first, then the menu order's page goes back to Context menu,
-    /// then the page is left.
+    /// Esc: an open dropdown closes first, then a command's form, then the menu order's page goes
+    /// back to Context menu, then the page is left.
     fn close(&mut self, _: &CloseSettings, window: &mut Window, cx: &mut Context<Self>) {
         if self.close_dropdown(cx) {
+            return;
+        }
+        if self.own_commands.editing() {
+            self.close_command_form(window, cx);
             return;
         }
         if self.menu_editor.is_some() {
@@ -1149,6 +1220,7 @@ impl SettingsPanel {
             self.category = ix;
             self.dropdown = None;
             self.menu_editor = None;
+            self.own_commands.leave();
             // "Undo" belongs to the page the reset was done on.
             self.reset_note = None;
             self.layout_undo = None;
@@ -1639,7 +1711,14 @@ impl Render for SettingsPanel {
                                 .flex()
                                 .flex_col()
                                 .children(search_row)
-                                .child(div().flex_1().min_h_0().child(body)),
+                                .child(div().flex_1().min_h_0().child(body).children(
+                                    // A row dragged to a place out of view gets there.
+                                    crate::explorer::edge_scroller(
+                                        self.scroll.clone(),
+                                        crate::explorer::ScrollAxis::Vertical,
+                                        cx,
+                                    ),
+                                )),
                         ),
                     )
                     .child(crate::scrollbar::scrollbar(

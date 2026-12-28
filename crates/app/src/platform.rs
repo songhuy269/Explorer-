@@ -36,7 +36,7 @@ pub(crate) mod sys;
 pub(crate) mod takeover;
 pub(crate) mod tray;
 // The neutral parts, from the arke-platform crate.
-pub(crate) use arke_platform::{disc, error, menu_handler, paths, shell_new, types};
+pub(crate) use arke_platform::{disc, drive_look, error, menu_handler, paths, shell_new, types};
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(not(windows))]
@@ -71,6 +71,10 @@ pub(crate) use windows::WinShell as SystemShell;
 pub(crate) use port::VirtualDrop;
 #[cfg(windows)]
 pub(crate) use windows::virtual_drop::VirtualDrop;
+
+/// The helper processes that ask other programs for their marks on files (#743).
+#[cfg(windows)]
+pub(crate) use windows::overlay_host;
 
 #[cfg(windows)]
 pub(crate) use gpui::SharedTexture;

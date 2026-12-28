@@ -18,6 +18,7 @@ use gpui::{
 };
 use rust_i18n::t;
 
+use crate::custom_commands::CustomCommand;
 use crate::settings::SettingsStore;
 
 /// Where each kind of command is bound.
@@ -65,17 +66,48 @@ pub(crate) struct Command {
     /// Works in every program, not only in Arke's windows (`global_hotkey.rs`): its keys are
     /// registered with the system instead of bound in the key map, and it has none by default.
     pub(crate) global: bool,
-    make: fn() -> Box<dyn Action>,
+    make: Make,
+}
+
+/// What a command runs.
+enum Make {
+    /// An action of Arke's.
+    Action(fn() -> Box<dyn Action>),
+    /// One of the user's own commands (`custom_commands.rs`), by its key: `Command::name` is what
+    /// the user called it.
+    Own(&'static str),
 }
 
 impl Command {
     pub(crate) fn action(&self) -> Box<dyn Action> {
-        (self.make)()
+        match self.make {
+            Make::Action(make) => make(),
+            Make::Own(key) => Box::new(crate::custom_commands::RunCustomCommand(key)),
+        }
     }
 
     /// The name in the current language.
     pub(crate) fn label(&self) -> String {
-        t!(self.name).into_owned()
+        match self.make {
+            Make::Action(_) => t!(self.name).into_owned(),
+            Make::Own(_) => self.name.to_owned(),
+        }
+    }
+
+    /// The user's command `own`, as a command of the palette and the shortcuts: without a key
+    /// until it is given one, and none for the integration API, as it can change files.
+    fn of_own(own: &CustomCommand) -> Self {
+        let key = own.key();
+        Self {
+            id: key,
+            name: crate::custom_commands::intern(&own.name),
+            contexts: EXPLORER,
+            keys: &[],
+            also: &[],
+            changes_files: true,
+            global: false,
+            make: Make::Own(key),
+        }
     }
 
     #[cfg(test)]
@@ -100,7 +132,7 @@ macro_rules! command {
             also: &[$($also),*],
             changes_files: $files,
             global: false,
-            make: || Box::new($action),
+            make: Make::Action(|| Box::new($action)),
         }
     };
     // A command that changes files (`Command::changes_files`).
@@ -229,6 +261,21 @@ pub(crate) static COMMANDS: &[Command] = &[
         [],
         crate::workspace::ReadStatusLine
     ),
+    // The shelf's buttons, for the keyboard (#2203); Ctrl+Shift+A, below, adds to it.
+    command!("show_shelf", WORKSPACE, [], crate::workspace::ShowShelf),
+    command!(
+        files "shelf_copy_here",
+        WORKSPACE,
+        [],
+        crate::workspace::ShelfCopyHere
+    ),
+    command!(
+        files "shelf_move_here",
+        WORKSPACE,
+        [],
+        crate::workspace::ShelfMoveHere
+    ),
+    command!("clear_shelf", WORKSPACE, [], crate::workspace::ClearShelf),
     command!(
         "go_up",
         EXPLORER_PAGES,
@@ -287,7 +334,7 @@ pub(crate) static COMMANDS: &[Command] = &[
         also: &[],
         changes_files: false,
         global: true,
-        make: || Box::new(crate::explorer::FocusComputerSearch),
+        make: Make::Action(|| Box::new(crate::explorer::FocusComputerSearch)),
     },
     command!(
         "refresh",
@@ -349,14 +396,16 @@ pub(crate) static COMMANDS: &[Command] = &[
     command!(
         "copy",
         EXPLORER,
-        ["ctrl-c"],
+        // Ctrl+Insert and Shift+Insert as in File Explorer (#1425). Second, so the menus show the
+        // keys that also work with a screen reader, whose own key Insert is.
+        ["ctrl-c", "ctrl-insert"],
         crate::explorer::ops::CopyFiles
     ),
     command!("cut", EXPLORER, ["ctrl-x"], crate::explorer::ops::CutFiles),
     command!(
         files "paste",
         EXPLORER,
-        ["ctrl-v"],
+        ["ctrl-v", "shift-insert"],
         crate::explorer::ops::PasteFiles
     ),
     command!(
@@ -373,6 +422,12 @@ pub(crate) static COMMANDS: &[Command] = &[
         crate::explorer::ops::DeletePermanently
     ),
     command!("rename", EXPLORER, ["f2"], crate::explorer::ops::RenameFile),
+    command!(
+        "properties",
+        LIST,
+        ["alt-enter"],
+        crate::explorer::ShowProperties
+    ),
     command!(
         files "new_folder",
         EXPLORER,
@@ -497,6 +552,9 @@ pub(crate) static COMMANDS: &[Command] = &[
 ];
 
 pub(crate) fn find(id: &str) -> Option<&'static Command> {
+    if crate::custom_commands::is_key(id) {
+        return OWN.read().iter().copied().find(|c| c.id == id);
+    }
     COMMANDS.iter().find(|c| c.id == id)
 }
 
@@ -517,6 +575,7 @@ const MOVES_FOCUS: &[&str] = &[
     "focus_computer_search",
     "global_search",
     "focus_other_pane",
+    "show_shelf",
 ];
 
 /// Whether running command `id` moves keyboard focus into Arke's window.
@@ -678,6 +737,7 @@ fn shadowed_also(binding: &KeyBinding, overrides: &Overrides) -> bool {
         return false;
     };
     let chord = key.unparse(OS);
+    // Arke's own only: the user's commands have no such keys.
     COMMANDS.iter().any(|c| {
         c.also
             .iter()
@@ -699,7 +759,7 @@ pub(crate) fn assignable_to(command: &Command, key: &Keystroke) -> bool {
 
 /// The command whose keys include `chord`, other than `except`.
 pub(crate) fn holder(chord: &str, except: &str, overrides: &Overrides) -> Option<&'static Command> {
-    COMMANDS.iter().find(|c| {
+    all().into_iter().find(|c| {
         c.id != except
             && keys_of(c, overrides)
                 .iter()
@@ -707,22 +767,77 @@ pub(crate) fn holder(chord: &str, except: &str, overrides: &Overrides) -> Option
     })
 }
 
-/// Gives `chord` to `id` and nothing else; with `swap` the command that had it takes the key
-/// `id` gave up. Stores only what differs from the defaults.
-pub(crate) fn assign(overrides: &mut Overrides, id: &str, chord: &str, swap: bool) {
+/// Gives `chord` to `id`: in the place of its key `at`, or as one more key (#2399). With `take`
+/// the command that had it loses it, and gets the key it takes the place of. Stores only what
+/// differs from the defaults.
+pub(crate) fn assign(
+    overrides: &mut Overrides,
+    id: &str,
+    at: Option<usize>,
+    chord: &str,
+    take: bool,
+) {
     let Some(command) = find(id) else {
         return;
     };
-    let before = keys_of(command, overrides);
-    if swap && let Some(other) = holder(chord, id, overrides) {
-        let mut keys: Vec<String> = keys_of(other, overrides)
-            .into_iter()
-            .filter(|k| canonical(k).as_deref() != Some(chord))
-            .collect();
-        keys.extend(before.first().cloned());
-        set(overrides, other, keys);
+    let mut keys = keys_of(command, overrides);
+    let given_up = at.and_then(|at| keys.get(at)).cloned();
+    if take && let Some(other) = holder(chord, id, overrides) {
+        let mut left = without(keys_of(other, overrides), chord);
+        left.extend(given_up);
+        set(overrides, other, left);
     }
-    set(overrides, command, vec![chord.to_owned()]);
+    match at.and_then(|at| keys.get_mut(at)) {
+        Some(key) => chord.clone_into(key),
+        None => keys.push(chord.to_owned()),
+    }
+    // Once, where it was first: a key the command has already is not added again.
+    let mut seen = std::collections::HashSet::new();
+    keys.retain(|k| seen.insert(canonical(k)));
+    set(overrides, command, keys);
+}
+
+/// `keys` but `chord`.
+fn without(mut keys: Vec<String>, chord: &str) -> Vec<String> {
+    keys.retain(|k| canonical(k).as_deref() != Some(chord));
+    keys
+}
+
+/// Takes the key `at` away from `id`, and leaves it the others.
+pub(crate) fn remove_key(overrides: &mut Overrides, id: &str, at: usize) {
+    if let Some(command) = find(id) {
+        let mut keys = keys_of(command, overrides);
+        if at < keys.len() {
+            keys.remove(at);
+            set(overrides, command, keys);
+        }
+    }
+}
+
+/// The default keys of `id` that other commands have been given since, each with the command that
+/// has it now: what [`reset`] takes back from them (#2415).
+pub(crate) fn taken_defaults(id: &str, overrides: &Overrides) -> Vec<(String, &'static Command)> {
+    let Some(command) = find(id) else {
+        return Vec::new();
+    };
+    command
+        .keys
+        .iter()
+        .filter_map(|key| {
+            let chord = canonical(key)?;
+            let other = holder(&chord, id, overrides)?;
+            Some((chord, other))
+        })
+        .collect()
+}
+
+/// Gives `id` its default keys back; a command that was given one of them loses it.
+pub(crate) fn reset(overrides: &mut Overrides, id: &str) {
+    for (chord, other) in taken_defaults(id, overrides) {
+        let left = without(keys_of(other, overrides), &chord);
+        set(overrides, other, left);
+    }
+    overrides.remove(id);
 }
 
 /// Takes every key away from `id`: stored as an empty list, which is a change like any other
@@ -756,7 +871,7 @@ pub(crate) fn remember(recent: &mut Vec<String>, id: &str) {
 /// Commands for the palette: the ones run lately first, then the rest in list order.
 pub(crate) fn palette_order(recent: &[String]) -> Vec<&'static Command> {
     let mut out: Vec<&Command> = recent.iter().filter_map(|id| find(id)).collect();
-    for command in COMMANDS {
+    for command in all() {
         if !out.iter().any(|c| c.id == command.id) {
             out.push(command);
         }
@@ -793,8 +908,8 @@ fn rebuild(overrides: &Overrides, cx: &mut App) {
     if overrides.is_empty() {
         return;
     }
-    let changed: Vec<&Command> = COMMANDS
-        .iter()
+    let changed: Vec<&Command> = all()
+        .into_iter()
         .filter(|c| overrides.contains_key(c.id))
         .collect();
     let map = cx.key_bindings();
@@ -834,8 +949,8 @@ fn rebuild(overrides: &Overrides, cx: &mut App) {
     cx.bind_keys(bindings);
 }
 
-/// The shortcuts last applied.
-struct Applied(Overrides);
+/// The shortcuts last applied, and the user's commands they were applied with.
+struct Applied(Overrides, Vec<&'static str>);
 
 impl Global for Applied {}
 
@@ -846,12 +961,47 @@ pub(crate) fn init(store: &Entity<SettingsStore>, cx: &mut App) {
 }
 
 fn apply(store: &Entity<SettingsStore>, cx: &mut App) {
-    let overrides = store.read(cx).settings.shortcuts.clone();
-    if cx.try_global::<Applied>().is_some_and(|a| a.0 == overrides) {
+    let settings = &store.read(cx).settings;
+    set_own(&settings.commands);
+    let same = cx.try_global::<Applied>().is_some_and(|a| {
+        a.0 == settings.shortcuts
+            && (a.1.iter().copied()).eq(settings.commands.iter().map(CustomCommand::key))
+    });
+    if same {
         return;
     }
+    let own = crate::custom_commands::keys(&settings.commands);
+    let overrides = settings.shortcuts.clone();
     rebuild(&overrides, cx);
-    cx.set_global(Applied(overrides));
+    cx.set_global(Applied(overrides, own));
+}
+
+/// The user's own commands, as commands: they follow [`COMMANDS`] in the palette and in Settings.
+static OWN: parking_lot::RwLock<Vec<&'static Command>> = parking_lot::RwLock::new(Vec::new());
+
+/// Takes `commands` as the user's own. One that was there with the same name is kept as it was;
+/// each other is made once and stays for as long as Arke runs, as the ones built in do.
+fn set_own(commands: &[CustomCommand]) {
+    let is = |have: &&'static Command, own: &CustomCommand| {
+        have.id == own.key() && have.name == own.name
+    };
+    let mut kept = OWN.write();
+    if kept.len() == commands.len() && kept.iter().zip(commands).all(|(have, own)| is(have, own)) {
+        return;
+    }
+    *kept = commands
+        .iter()
+        .map(|own| {
+            let have = kept.iter().copied().find(|have| is(have, own));
+            have.unwrap_or_else(|| Box::leak(Box::new(Command::of_own(own))))
+        })
+        .collect();
+}
+
+/// Every command: Arke's, then the user's own.
+pub(crate) fn all() -> Vec<&'static Command> {
+    let own = OWN.read();
+    COMMANDS.iter().chain(own.iter().copied()).collect()
 }
 
 #[cfg(test)]

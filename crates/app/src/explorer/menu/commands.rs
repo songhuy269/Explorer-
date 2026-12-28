@@ -18,7 +18,7 @@ use crate::explorer::ops::{
 use crate::explorer::preview::PreviewPane;
 use crate::explorer::{AppEvent, Explorer, ExplorerEvent, Refresh, ViewDetails, spawn_thread};
 use crate::settings::SettingsStore;
-use crate::shell::SHARE_VERB;
+use crate::shell::{PIN_TO_START_VERB, SHARE_VERB};
 
 impl Explorer {
     #[expect(
@@ -74,13 +74,19 @@ impl Explorer {
         // The menu of a place outside the list: the window runs Arke's rows, as they aren't about
         // what is selected here, and Windows' run as below.
         if menu.by_window && keep.is_none() {
-            Self::run_side_row(command, cx);
+            match command {
+                // The user's own run the same everywhere.
+                C::Custom(key) => self.run_custom(key, &menu.targets, cx),
+                _ => Self::run_side_row(command, cx),
+            }
             cx.notify();
             return;
         }
-        let shares = menu
-            .verb_of(command)
-            .is_some_and(|verb| verb.eq_ignore_ascii_case(SHARE_VERB));
+        let is_verb = |known: &str| {
+            menu.verb_of(command)
+                .is_some_and(|verb| verb.eq_ignore_ascii_case(known))
+        };
+        let (shares, starts) = (is_verb(SHARE_VERB), is_verb(PIN_TO_START_VERB));
         let targets = menu.targets;
         let pending_drop = self.pending_drop.take();
         match command {
@@ -382,10 +388,16 @@ impl Explorer {
                 }
             }
             C::Side(..) => Self::run_side_row(command, cx),
+            C::Custom(key) => self.run_custom(key, &targets, cx),
             // Disabled rows like "Loading..."; never executed.
             C::DropCancel | C::MoreOptions | C::PinPending(_) | C::Recalled(_) => {}
             C::Shell(_) | C::ShellPart { .. } if shares => {
-                self.share_files(&targets, keep.into_iter().chain(others), cx);
+                self.release_menus(keep.into_iter().chain(others));
+                self.share_files(&targets, cx);
+            }
+            C::Shell(_) | C::ShellPart { .. } if starts => {
+                self.release_menus(keep.into_iter().chain(others));
+                self.add_to_start(&targets);
             }
             C::Shell(id) => {
                 if let Some(session) = menu.shell_session {

@@ -1819,6 +1819,12 @@ impl Shell for RemoteShell {
         }
         phone::refused(&self.remotes, op)
     }
+    fn refuses_new(&self, folder: &Path, files: bool, folders: bool) -> Option<std::io::Error> {
+        if off_disk(folder) {
+            return None;
+        }
+        self.inner.refuses_new(folder, files, folders)
+    }
     fn can_elevate(&self, paths: &[PathBuf]) -> bool {
         // Servers and phones have permissions of their own, and an archive has none.
         !paths.iter().any(|p| off_disk(p)) && self.inner.can_elevate(paths)
@@ -1911,6 +1917,9 @@ impl Shell for RemoteShell {
     }
     fn recycle_bin_watch_dirs(&self) -> Vec<PathBuf> {
         self.inner.recycle_bin_watch_dirs()
+    }
+    fn recycle_bin_holds_any(&self) -> bool {
+        self.inner.recycle_bin_holds_any()
     }
     fn recycle_bin(
         &self,
@@ -2093,6 +2102,13 @@ impl Shell for RemoteShell {
     fn type_icon(&self, ext: &str, px: u32) -> Option<arke_core::thumbs::Thumbnail> {
         self.inner.type_icon(ext, px)
     }
+    fn system_icon(
+        &self,
+        of: &crate::shell::SystemIcon,
+        px: u32,
+    ) -> Option<arke_core::thumbs::Thumbnail> {
+        self.inner.system_icon(of, px)
+    }
     fn app_icon(&self, ext: &str, px: u32) -> Option<arke_core::thumbs::Thumbnail> {
         self.inner.app_icon(ext, px)
     }
@@ -2127,6 +2143,29 @@ impl Shell for RemoteShell {
             return Ok(None);
         }
         self.inner.media_details(path)
+    }
+    fn program_version(&self, path: &Path) -> Option<crate::shell::ProgramVersion> {
+        on_disk(path).ok()?;
+        self.inner.program_version(path)
+    }
+    fn mark_sources(&self) -> Vec<crate::shell::MarkSource> {
+        self.inner.mark_sources()
+    }
+    fn marks_from(
+        &self,
+        source: usize,
+        dir: &Path,
+        items: &[(Arc<str>, u32)],
+        px: u32,
+    ) -> Option<Vec<Option<Arc<gpui::RenderImage>>>> {
+        if off_disk(dir) {
+            return Some(vec![None; items.len()]);
+        }
+        self.inner.marks_from(source, dir, items, px)
+    }
+    fn follow_marks(&self, dir: &Path, heard: Box<dyn Fn() + Send>) -> Option<Box<dyn Send>> {
+        on_disk(dir).ok()?;
+        self.inner.follow_marks(dir, heard)
     }
     fn open_video(&self, path: &Path, max: (u32, u32)) -> Option<crate::video_host::VideoSession> {
         if off_disk(path) {
@@ -2337,6 +2376,10 @@ impl Shell for RemoteShell {
         all_on_disk(sources)?;
         self.inner.create_shortcuts(sources, dest)
     }
+    fn add_to_start(&self, sources: &[PathBuf]) -> Result<Vec<PathBuf>, ShellError> {
+        all_on_disk(sources)?;
+        self.inner.add_to_start(sources)
+    }
     fn recent_files(&self, limit: usize) -> Vec<crate::home::RecentFile> {
         self.inner.recent_files(limit)
     }
@@ -2363,6 +2406,21 @@ impl Shell for RemoteShell {
     }
     fn eject_with_windows(&self, root: &Path) -> Result<(), ShellError> {
         self.inner.eject_with_windows(root)
+    }
+    fn drive_look(&self, root: &Path) -> crate::drive_looks::DriveLook {
+        if off_disk(root) {
+            return crate::drive_looks::DriveLook::default();
+        }
+        self.inner.drive_look(root)
+    }
+    fn drive_icon(&self, root: &Path, read_drive: bool) -> Option<(PathBuf, i32)> {
+        if off_disk(root) {
+            return None;
+        }
+        self.inner.drive_icon(root, read_drive)
+    }
+    fn font_weights(&self, family: &str, locale: &str) -> Vec<(u16, String)> {
+        self.inner.font_weights(family, locale)
     }
     fn is_drive_locked(&self, root: &Path) -> bool {
         !off_disk(root) && self.inner.is_drive_locked(root)
@@ -2429,6 +2487,15 @@ impl Shell for RemoteShell {
     }
     fn run_program(&self, program: &Path, args: &std::ffi::OsStr) -> Result<(), ShellError> {
         self.inner.run_program(program, args)
+    }
+    fn run_command(
+        &self,
+        program: &Path,
+        args: &std::ffi::OsStr,
+        dir: &Path,
+    ) -> Result<(), ShellError> {
+        on_disk(dir)?;
+        self.inner.run_command(program, args, dir)
     }
     fn run_with_files(&self, program: &Path, files: &[PathBuf]) -> Result<(), ShellError> {
         on_disk(program)?;

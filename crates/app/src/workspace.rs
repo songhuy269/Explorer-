@@ -82,8 +82,8 @@ pub(crate) use report_page::{ReportDraft, ReportNote};
 pub(crate) use settings_panel::SettingsPanel;
 pub(crate) use settings_panel::{OpenSettings, flyout_switch};
 pub(crate) use sidebar::{
-    DraggedPin, leave_drive_everywhere, reload_places_everywhere, reload_remote_everywhere,
-    root_icon,
+    DraggedPin, leave_drive_everywhere, place_icon, reload_places_everywhere,
+    reload_remote_everywhere, root_icon,
 };
 pub(crate) use tabmove::MovedTab;
 // Tests check that tooltips stay hidden while a menu is open.
@@ -131,7 +131,13 @@ actions!(
         /// Shows Home in this tab (#878; no key by default, as in File Explorer).
         GoHome,
         /// Reads the active pane's status line out to a screen reader (#2206; no key by default).
-        ReadStatusLine
+        ReadStatusLine,
+        /// Opens the shelf in the sidebar, with the keyboard on it (#2203).
+        ShowShelf,
+        /// The shelf's "Copy here", "Move here" and "Clear shelf" (#2203).
+        ShelfCopyHere,
+        ShelfMoveHere,
+        ClearShelf
     ]
 );
 
@@ -322,8 +328,8 @@ pub(crate) fn pin_flash(path: &Path) -> Option<u32> {
 struct DraggedTab {
     ix: usize,
     title: SharedString,
-    /// The icon of the drive or server its active side is on.
-    root: Option<crate::assets::Icon>,
+    /// The drive or server its active side is on.
+    root: Option<sidebar::Root>,
 }
 
 impl Render for DraggedTab {
@@ -361,7 +367,7 @@ impl Render for DraggedTab {
             .ui_font()
             .text_size(theme::fs_14())
             .text_color(theme::text())
-            .child(sidebar::folder_or_root(self.root))
+            .child(sidebar::folder_or_root(self.root.as_ref()))
             .child(self.title.clone())
             .children(pin)
             .into_any_element()
@@ -718,7 +724,8 @@ impl Workspace {
                 | Stores::WORKSPACES
                 | Stores::PREFS
                 | Stores::UPDATE
-                | Stores::ADMIN_PROGRAMS,
+                | Stores::ADMIN_PROGRAMS
+                | Stores::DRIVES,
             cx,
         );
         // Remember window position and size as they change (in memory, `session_state.rs`).

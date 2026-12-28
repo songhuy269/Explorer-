@@ -18,7 +18,6 @@
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
-use arke_core::file_look::Look;
 use arke_core::filetype::FileKind;
 use gpui::{
     AnyElement, App, Bounds, Context, Div, Entity, Pixels, Point, ScrollHandle, SharedString,
@@ -28,7 +27,7 @@ use gpui::{
 use super::pindrop;
 use super::sidebar_keys::NavRow;
 use super::{Tab, Workspace};
-use crate::assets::{Icon, archive_look};
+use crate::assets::{Icon, archive_type};
 use crate::explorer::drop_policy::Target as DropTarget;
 use crate::explorer::{Added, DropPlace, Explorer, TakesDrops as _, kind_icon};
 use crate::redraw::Stores;
@@ -55,7 +54,7 @@ mod tabs;
 mod tiles;
 mod tree;
 
-pub(super) use favorites::home_favorites;
+pub(super) use favorites::{favorite_label, home_favorites, recycle_menu};
 pub(super) use layout::{SectionRuns, TABS_GIVE_WAY, scrolling};
 pub(super) use menu::{MenuFor, SidebarMenu, file_menu};
 pub(super) use sections::{section_hidden, section_menu};
@@ -159,6 +158,10 @@ pub(super) enum SidebarAction {
     RenamePlace(PathBuf),
     /// Give a favorite a name of its own, shown on its tile or row (#259).
     RenameFavorite(PathBuf),
+    /// Choose a picture as a favorite's icon, shown only where the favorite is (#1205).
+    ChooseIcon(PathBuf),
+    /// Back to the icon the favorite has without one chosen.
+    ResetIcon(PathBuf),
     /// Take a place (a drive, the user folder, a cloud folder, a WSL distribution, a Windows
     /// folder) off the sidebar on its own (#670, #688, #855, #947, #376); "Show hidden items" in
     /// the sidebar's menus puts it back.
@@ -330,9 +333,9 @@ pub(super) struct TabRow {
     /// Each pane's title: the page's name over it (Home, Settings...) or its folder's.
     pub(super) titles: Vec<SharedString>,
     /// The icon of each pane that is on an archive opened as a folder, by the order of `titles`.
-    pub(super) archives: Vec<Option<Look>>,
-    /// The icon of each pane that is on a drive or a server ([`root_icon`]); `None` under a page.
-    pub(super) roots: Vec<Option<Icon>>,
+    pub(super) archives: Vec<Option<String>>,
+    /// The drive or server each pane is on; `None` in any other folder and under a page.
+    pub(super) roots: Vec<Option<Root>>,
     /// Each pane's folder, whose own icon the tab shows (#1176); `None` under a page.
     pub(super) folders: Vec<Option<PathBuf>>,
     /// The page over the active pane, whose icon the tab shows instead of a folder's.
@@ -359,15 +362,15 @@ impl TabRow {
     /// What the folder of pane `pane` is drawn as: a folder, an archive opened as one, with the
     /// icon its file has in the list, or a drive or a server, with the sidebar's.
     pub(super) fn folder_icon(&self, pane: usize) -> AnyElement {
-        match self.archives.get(pane).copied().flatten() {
-            Some(look) => crate::file_icons::icon(look, theme::icon()),
-            None => folder_or_root(self.root(pane)),
+        match self.archives.get(pane) {
+            Some(Some(ext)) => crate::assets::archive_visual(ext, theme::icon()),
+            _ => folder_or_root(self.root(pane)),
         }
     }
 
-    /// The icon of pane `pane` if it is on a drive or a server.
-    pub(super) fn root(&self, pane: usize) -> Option<Icon> {
-        self.roots.get(pane).copied().flatten()
+    /// The drive or server pane `pane` is on.
+    pub(super) fn root(&self, pane: usize) -> Option<&Root> {
+        self.roots.get(pane)?.as_ref()
     }
 
     /// The tab's whole name, as the drag card and the "All tabs" list give it: each side of a
@@ -433,6 +436,11 @@ impl PartialEq for TabsSnapshot {
             && Rc::ptr_eq(&self.layout, &other.layout)
     }
 }
+
+/// A row of the places' lists, as it is known while the layout editor moves them: its section, the
+/// `layout::marks::place_key` of the drive or folder it belongs to (0: none), and its place from
+/// there.
+pub(super) type SectionRow = (crate::layout::Item, u64, usize);
 
 /// The sidebar's own state: its folder trees, scroll positions, keyboard, renames, highlights,
 /// the favorites' drag and the collapsed sidebar's peek, apart from the window's tabs and panes.
@@ -549,9 +557,11 @@ pub(crate) struct Sidebar {
     /// The highlight of the active tab, in the sidebar's list or on the strip, the same way.
     pub(super) tabs_glide: crate::motion::Glide<u64>,
     /// While the layout editor is open, the rows of the places' lists slide to their new places
-    /// as its sections change order (`edit_layout.rs`), each known by its section and its place
-    /// in it.
-    pub(super) sections_flip: std::rc::Rc<crate::motion::Flip<(crate::layout::Item, usize)>>,
+    /// as its sections, or the drives and folders in them, change order (`edit_layout.rs`).
+    pub(super) sections_flip: std::rc::Rc<crate::motion::Flip<SectionRow>>,
+    /// Where each drive's or folder's rows start among the rows being drawn, with its
+    /// `layout::marks::place_key`; only while the layout editor is open.
+    pub(super) place_starts: std::cell::RefCell<Vec<(usize, u64)>>,
     /// Whether [`Self::sections_flip`] notes where the rows are (the editor is open).
     pub(super) sections_flip_on: std::cell::Cell<bool>,
 }
@@ -564,7 +574,12 @@ impl Sidebar {
             props: SidebarProps::default(),
             view_watch: None,
             _stores_watch: crate::redraw::follow(
-                Stores::SETTINGS | Stores::SHELF | Stores::WORKSPACES | Stores::UPDATE,
+                Stores::SETTINGS
+                    | Stores::SHELF
+                    | Stores::WORKSPACES
+                    | Stores::UPDATE
+                    | Stores::BIN
+                    | Stores::DRIVES,
                 cx,
             ),
             tree: Tree::default(),
@@ -611,6 +626,7 @@ impl Sidebar {
             places_glide: crate::motion::Glide::default(),
             tabs_glide: crate::motion::Glide::default(),
             sections_flip: std::rc::Rc::default(),
+            place_starts: std::cell::RefCell::default(),
             sections_flip_on: std::cell::Cell::new(false),
         }
     }
@@ -910,10 +926,30 @@ pub(crate) fn root_icon(path: &Path, places: &[Place]) -> Option<Icon> {
     (path.has_root() && path.parent().is_none()).then_some(Icon::Drive)
 }
 
-/// The icon of a folder known to be the root `root` draws ([`root_icon`]), or an ordinary one.
-pub(super) fn folder_or_root(root: Option<Icon>) -> AnyElement {
+/// A drive, a phone, a distribution or a server, for showing where something is: its icon and what
+/// tells it apart from the others ([`crate::assets::place_visual`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct Root {
+    icon: Icon,
+    path: PathBuf,
+}
+
+impl Root {
+    /// `path` if it is one ([`root_icon`]).
+    pub(super) fn of(path: &Path, places: &[Place]) -> Option<Self> {
+        Some(Self {
+            icon: root_icon(path, places)?,
+            path: path.to_path_buf(),
+        })
+    }
+}
+
+/// The icon of the root a folder is known to be, or of an ordinary folder.
+pub(super) fn folder_or_root(root: Option<&Root>) -> AnyElement {
     match root {
-        Some(icon) => crate::assets::tinted(icon, theme::icon(), theme::text_muted()),
+        Some(Root { icon, path }) => {
+            crate::assets::place_visual(path, *icon, theme::icon(), theme::text_muted())
+        }
         None => kind_icon(FileKind::Folder, theme::icon()),
     }
 }
@@ -1065,7 +1101,7 @@ impl Workspace {
                 archives: tab
                     .panes
                     .iter()
-                    .map(|p| p.view.read(cx).display_path().and_then(archive_look))
+                    .map(|p| p.view.read(cx).display_path().and_then(archive_type))
                     .collect(),
                 roots: tab
                     .panes
@@ -1074,7 +1110,7 @@ impl Workspace {
                     .map(|(p, page)| {
                         let folder = p.view.read(cx).display_path();
                         let folder = folder.filter(|_| page.is_none());
-                        folder.and_then(|path| root_icon(path, &places))
+                        folder.and_then(|path| Root::of(path, &places))
                     })
                     .collect(),
                 folders: tab

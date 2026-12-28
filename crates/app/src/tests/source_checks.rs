@@ -330,6 +330,9 @@ const STAYS_LOCAL: &[&str] = &[
     "explorer/view/buttons.rs ghost_button",
     "explorer/view/buttons.rs ghost_button_turned",
     "explorer/view/buttons.rs ghost_button_signal",
+    // What a click on a command's key records in its place: a ghost around the Keycap, with an
+    // outline only while a key is waited for, which no Button has.
+    "workspace/settings_panel/shortcuts.rs key_button",
     // The context menu's rows carry access-key underlines, a pin that shows on hover, and
     // submenus that open after a pause; MenuRow is the same look without them.
     "explorer/menu/render.rs pin_button",
@@ -839,9 +842,15 @@ const DROPS: &[(&str, usize, usize, &str)] = &[
     ("spring.rs", 0, 1, "the Back buttons"),
     (
         "workspace/edit_layout.rs",
-        3,
+        4,
         0,
         "the layout editor's pieces",
+    ),
+    (
+        "workspace/edit_layout/places.rs",
+        1,
+        0,
+        "the drives and folders of This PC and Network in the layout editor",
     ),
     (
         "workspace/menu_editor.rs",
@@ -976,6 +985,11 @@ const SHARED_STATE: &[(&str, &str)] = &[
         "caption.rs CLOSE_EDGE_HOVERED",
         "drawn by Close; a change refreshes the window (`caption.rs`)",
     ),
+    (
+        "commands.rs OWN",
+        "the user's commands from the settings; changes with them, and what draws from it follows \
+         the settings",
+    ),
     ("crashlog.rs LOG_PATH", "where the crash log goes; set once"),
     (
         "crashlog.rs QUEUE",
@@ -988,6 +1002,10 @@ const SHARED_STATE: &[(&str, &str)] = &[
     (
         "crashlog.rs ON_PANIC",
         "what a panic saves before the process ends; never drawn",
+    ),
+    (
+        "custom_commands.rs KEPT",
+        "the texts of keys, each kept once; only added to",
     ),
     (
         "explorer.rs CLAIMED",
@@ -1051,9 +1069,13 @@ const SHARED_STATE: &[(&str, &str)] = &[
     ),
     ("external.rs NEXT", "id counter for list files; never drawn"),
     (
-        "locked_drives.rs LOCKED",
-        "drawn as the lock on drive icons; every change is followed by cx.notify() \
-         (LockedDrivesChanged, DriveLocked, DriveUnlocked)",
+        "drive_looks.rs LOOKS",
+        "drawn as the icons of drives; every change sets the global `DriveLooks`, which the views \
+         that draw drives follow (Stores::DRIVES)",
+    ),
+    (
+        "system_look.rs ON",
+        "whether the system's icons are drawn; a change redraws every window (WINDOW_REFRESHES)",
     ),
     (
         "net_space.rs SLOW",
@@ -1070,13 +1092,13 @@ const SHARED_STATE: &[(&str, &str)] = &[
         "id counter for copy flashes; never drawn",
     ),
     (
-        "media.rs THUMBNAIL_HANDLERS",
+        "type_facts.rs THUMBNAILS",
         "which extensions have a Windows thumbnail handler, read once in the background; the \
          window draws again when the answer comes",
     ),
     (
-        "media.rs HANDLER_PROBE",
-        "whether the thumbnail handler probe has started; never drawn",
+        "type_facts.rs TAKES_FILES",
+        "which extensions run with files dropped on them; as above",
     ),
     (
         "search_history.rs PUBLISHED",
@@ -1141,12 +1163,8 @@ const SHARED_STATE: &[(&str, &str)] = &[
         "the host process for online-only files; pictures reach the views through the media store",
     ),
     (
-        "media.rs PER_FILE_ICONS",
-        "icon lookup cache; an answer calls the probe's `changed`, which redraws",
-    ),
-    (
-        "media.rs PROBE",
-        "the icon probe thread's queue; never drawn",
+        "type_facts.rs OWN_ICON",
+        "which extensions have no icon of their own; as `THUMBNAILS`",
     ),
     (
         "media.rs PREVIEW_IMAGES",
@@ -1535,6 +1553,11 @@ const SHARED_STATE: &[(&str, &str)] = &[
         "the keys shown in menu rows, each kept once as a text; never drawn itself",
     ),
     (
+        "platform/windows/overlay_host.rs PROGRAMS",
+        "the programs that mark files and their helper processes, found once; their marks reach \
+         the views through each tab's `program_marks`",
+    ),
+    (
         "thumb_host.rs PDF_MISSING",
         "Windows has no PDF component, found out once; PDFs are asked of no host after that, and \
          the previews say it; never drawn",
@@ -1730,8 +1753,17 @@ const NOT_DRAWN: &[(&str, &str)] = &[
     ),
     (
         "file_icons.rs Drawn",
-        "type icons already drawn, filled in as a view draws; the same look always gives the \
-         same picture",
+        "type and place icons already drawn, filled in as a view draws; the same look always \
+         gives the same picture",
+    ),
+    (
+        "system_look.rs Icons",
+        "the system's icons as read; one that comes redraws every window (WINDOW_REFRESHES)",
+    ),
+    (
+        "drive_looks.rs Reads",
+        "whether the drives are being looked at, so a read isn't started twice; never drawn (what \
+         was found is `DriveLooks`)",
     ),
     (
         "drive_check.rs State",
@@ -2090,6 +2122,8 @@ fn non_test_lines(source: &str) -> Vec<(usize, &str, bool)> {
 fn mutable_statics(source: &str) -> Vec<(usize, String)> {
     const INTERIOR: &[&str] = &[
         "Atomic", "Mutex", "RwLock", "OnceLock", "LazyLock", "OnceCell", "Cell<", "Condvar",
+        // Arke's own, with a lock inside.
+        "TypeFact",
     ];
     let lines: Vec<&str> = source.lines().collect();
     let mut found = Vec::new();
@@ -2421,6 +2455,12 @@ fn test_hooks(source: &str) -> Vec<(usize, String)> {
 /// the disk: it can be in an archive.
 const ASKS_FOR_A_SERVER: &[(&str, usize, &str)] = &[
     (
+        "app/assets.rs",
+        2,
+        "the icon of a network place says what its server speaks, and a mapped drive has one of \
+         the system's",
+    ),
+    (
         "app/explorer.rs",
         1,
         "the key file of a saved server: the saved ones are all servers",
@@ -2669,6 +2709,12 @@ fn the_remote_shell_keeps_other_paths_from_the_system() {
 /// and the views that draw it follow it (`redraw::follow`).
 const WINDOW_REFRESHES: &[(&str, usize, &str)] = &[
     (
+        "system_look.rs",
+        3,
+        "whose icons files, folders and drives have, and the system's as they are read: every \
+         view draws them",
+    ),
+    (
         "follow_settings.rs",
         2,
         "the language, and Windows' names for file types: every text drawn can change",
@@ -2734,6 +2780,10 @@ const KEY_IN_TEXT_ALLOWED: &[(&str, &str)] = &[
         "menuorder.keys",
         "Shift+Alt (and Alt) with the arrows on a row of the menu order's lists: the rows' own \
          keys in their own key context (menu_editor::bind_keys), not Go up",
+    ),
+    (
+        "menuorder.group_keys",
+        "the same rows' keys for groups, not Back, Forward and Rename",
     ),
 ];
 

@@ -746,6 +746,7 @@ impl Workspace {
             patterns: "*.exe".to_owned(),
             folder: std::env::var_os("USERPROFILE")
                 .map(|h| std::path::PathBuf::from(h).join("Downloads")),
+            folders: false,
         };
         let shell = std::sync::Arc::clone(&self.services.shell);
         let owner = crate::explorer::Explorer::owner_from(window);

@@ -438,6 +438,11 @@ fn shell_entries(
 }
 
 impl Shell for SystemShell {
+    fn font_weights(&self, family: &str, _locale: &str) -> Vec<(u16, String)> {
+        debug_assert!(!arke_core::fs::is_ui_thread());
+        arke_platform::linux::desktop::font_weights(family)
+    }
+
     fn format_time(&self, time: SystemTime) -> String {
         local(time).map_or_default(|t| {
             format!(
@@ -713,6 +718,11 @@ impl Shell for SystemShell {
         super::admin::can_elevate(paths)
     }
 
+    /// A folder has one permission for all that is made in it.
+    fn refuses_new(&self, folder: &Path, _files: bool, _folders: bool) -> Option<std::io::Error> {
+        arke_platform::linux::admin::refuses_new(folder)
+    }
+
     /// Arke's own program as root, started by `pkexec`, runs it with the same engine
     /// (`admin.rs`).
     fn file_op_elevated(
@@ -802,6 +812,14 @@ impl Shell for SystemShell {
 
     fn type_icon(&self, ext: &str, px: u32) -> Option<arke_core::thumbs::Thumbnail> {
         super::icons::type_icon(ext, px)
+    }
+
+    fn system_icon(
+        &self,
+        of: &crate::shell::SystemIcon,
+        px: u32,
+    ) -> Option<arke_core::thumbs::Thumbnail> {
+        super::icons::system_icon(of, px)
     }
 
     fn icon_resource(
@@ -1040,6 +1058,27 @@ impl Shell for SystemShell {
         launch(&line, None, &[])
     }
 
+    /// As [`Self::run_program`], in `dir`; a name is looked up on `PATH`.
+    fn run_command(
+        &self,
+        program: &Path,
+        args: &std::ffi::OsStr,
+        dir: &Path,
+    ) -> Result<(), ShellError> {
+        let name = program.to_string_lossy();
+        let found = apps::find_program(&name).ok_or_else(|| {
+            ShellError::from(std::io::Error::new(
+                std::io::ErrorKind::NotFound,
+                name.clone().into_owned(),
+            ))
+        })?;
+        let mut line = vec![found.into_os_string()];
+        if !args.is_empty() {
+            line.extend(split_line(&args.to_string_lossy())?);
+        }
+        launch(&line, Some(dir), &[])
+    }
+
     /// Last access time (`statx`) and the space on disk (`stx_blocks`).
     fn file_details(&self, path: &Path) -> crate::shell::FileDetails {
         arke_platform::linux::file_details::details(path)
@@ -1136,6 +1175,7 @@ impl Shell for SystemShell {
     ) -> Result<Option<PathBuf>, ShellError> {
         Ok(arke_platform::linux::file_chooser::pick(
             &arke_platform::linux::file_chooser::Request {
+                folders: request.folders,
                 title: &request.title,
                 filter_name: &request.filter_name,
                 patterns: &request.patterns,

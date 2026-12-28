@@ -219,9 +219,7 @@ impl Workspace {
         match slot.wanted {
             Wanted::Extract(view, ask) => {
                 if password.is_some() {
-                    view.update(cx, |v, cx| {
-                        v.extract_archive(ask.archive, ask.here, password, cx);
-                    });
+                    view.update(cx, |v, cx| v.extract_with(ask, password, cx));
                 }
             }
             Wanted::Answer(question) => {
@@ -253,6 +251,7 @@ impl Workspace {
             archive,
             here: false,
             wrong: false,
+            as_admin: None,
         };
         self.ask_password(&view, &ask, window, cx);
     }

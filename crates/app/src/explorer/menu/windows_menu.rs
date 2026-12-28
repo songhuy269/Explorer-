@@ -11,6 +11,7 @@ use rust_i18n::t;
 
 use super::parts::sync_pins;
 use super::recall::grey;
+use super::submenus::main_rows;
 use super::{
     ContextMenu, MenuCommand, MenuEntry, MenuItem, ShellMenuEvent, error_line, item, next_request,
     placeholder,
@@ -88,16 +89,18 @@ impl ContextMenu {
         find(&self.entries, command).or_else(|| find(&self.source, command))
     }
 
-    /// Arke's rows that Windows' rows may repeat: the menu's, and the ones it [covers] without
+    /// Arke's rows that Windows' rows may repeat: the menu's, the ones in the user's submenus too
+    /// (a submenu itself repeats nothing, whatever it is called), and the ones it [covers] without
     /// having them.
     ///
     /// [covers]: ContextMenu::covers
     pub(super) fn ours(&self) -> std::borrow::Cow<'_, [MenuEntry]> {
-        if self.covers.is_empty() {
+        let folds = self.entries.iter().any(|e| e.own_submenu().is_some());
+        if self.covers.is_empty() && !folds {
             return std::borrow::Cow::Borrowed(&self.entries);
         }
         let covered = self.covers.iter().map(|&command| item("", None, command));
-        std::borrow::Cow::Owned(self.entries.iter().cloned().chain(covered).collect())
+        std::borrow::Cow::Owned(main_rows(&self.entries).cloned().chain(covered).collect())
     }
 
     /// Puts the host's own "Send to" under "Show more options" in place of Windows', once both
@@ -277,7 +280,7 @@ impl ContextMenu {
         self.inline_len = new_len;
         // The rows it opened with stay where they are (`recall.rs`), also one whose name is
         // another now; only a pin makes them fewer.
-        let in_place = self.recalled() && new_len >= before.len();
+        let in_place = self.rows_stay() && new_len >= before.len();
         let moved = if in_place {
             (new_len > before.len()).then_some(before.len())
         } else {
@@ -344,178 +347,28 @@ impl ContextMenu {
             })
     }
 
-    /// Spots for the pinned commands where `plan` puts them among the rows, which it arranged
-    /// (`menu_layout::pin_spots`), none past "Show more options" at `slot`.
-    pub(super) fn place_pins(&mut self, plan: &crate::menu_layout::Plan, slot: usize) {
-        let mut spots: Vec<PinSpot> = Vec::new();
-        let placed =
-            crate::menu_layout::pin_spots(&self.entries, slot, plan, super::build::order_slot);
-        for (at, key) in placed {
-            match spots.last_mut() {
-                Some(last) if last.at == at => last.keys.push(key),
-                _ => spots.push(PinSpot::new(at, vec![key])),
-            }
+    /// The row of the command `key` when it is pinned and in this menu: as read
+    /// ([`Self::read_pin`]), for one known to be coming its row ahead of that, and for one that was
+    /// and isn't offered, that row greyed. A pinned submenu comes whole, its rows filled the same
+    /// way as under "More options" (#88).
+    pub(super) fn pinned_row_of(&self, key: &String, pinned: &[String]) -> Option<MenuEntry> {
+        if !pinned.contains(key) || self.hides_name(key) {
+            return None;
         }
-        self.pin_spots = spots;
-    }
-
-    /// Whether row `ix` of the main menu is a pinned command's, also a greyed one.
-    pub(super) fn is_pinned_row(&self, ix: usize) -> bool {
-        self.pin_spots
-            .iter()
-            .any(|spot| (spot.at..spot.at + spot.drawn.len()).contains(&ix))
-    }
-
-    /// Places the pinned Windows commands `pinned` in their spots ([`PinSpot`]: right above "Show
-    /// more options" unless the layout places them among Arke's rows, #1431), skipping ones not in
-    /// this menu unless they were drawn ahead: those stay, greyed. The rows placed before are
-    /// taken out first, so calling again after a pin change is enough. Open submenus and the
-    /// highlighted row shift accordingly.
-    pub(super) fn sync_pinned(&mut self, pinned: &[String]) {
-        let Some(mut slot) = self.shell_slot else {
-            return;
-        };
-        if self.expanded {
-            self.pinned_keys = pinned.to_vec();
+        self.shell_children()?;
+        if let Some(entry) = self.read_pin(key) {
+            remember_pin(key, entry);
+            return Some(entry.clone());
         }
-        self.spot_new_pins(pinned, slot);
-        let mut ix = 0;
-        while ix < self.pin_spots.len() {
-            let found = self.pinned_rows_of(&self.pin_spots[ix].keys, pinned);
-            let start = self.pin_spots[ix].at;
-            let before = std::mem::take(&mut self.pin_spots[ix].drawn);
-            let after = self.splice_pinned(start, &before, found);
-            let (old, added) = (before.len(), after.len());
-            self.pin_spots[ix].drawn = after;
-            // What follows moves with them: the spots after this one, and "More options".
-            for later in &mut self.pin_spots[ix + 1..] {
-                later.at = later.at + added - old;
-            }
-            // At once: the next spot's rows are looked up in "More options".
-            slot = slot + added - old;
-            self.shell_slot = Some(slot);
-            ix += 1;
+        if let Some(ix) = self.coming.iter().position(|k| k == key) {
+            return coming_row(key, ix);
         }
-        // The keyboard went into a pinned submenu while it still showed "Loading…": its first
-        // row once it has one.
-        if self.keyboard
-            && self.highlighted.is_none()
-            && self.open.len() == 1
-            && self.is_pinned_row(self.open[0])
-        {
-            self.highlighted = self.level(1).iter().position(MenuEntry::selectable);
+        if !self.gone_pins.contains(key) {
+            return None;
         }
-        self.refresh_inline();
-    }
-
-    /// Puts the pinned commands no spot has (pinned while the menu is open, or with the menus
-    /// as built) in the spot right above "Show more options" at `slot`, made if there is none.
-    fn spot_new_pins(&mut self, pinned: &[String], slot: usize) {
-        let new: Vec<String> = pinned
-            .iter()
-            .filter(|key| !self.pin_spots.iter().any(|s| s.keys.contains(*key)))
-            .cloned()
-            .collect();
-        if new.is_empty() {
-            return;
-        }
-        match self
-            .pin_spots
-            .iter_mut()
-            .find(|s| s.at + s.drawn.len() == slot)
-        {
-            Some(above) => above.keys.extend(new),
-            None => self.pin_spots.push(PinSpot::new(slot, new)),
-        }
-    }
-
-    /// The rows of the commands `keys` that are pinned and in this menu, each with its key: as
-    /// read ([`Self::read_pin`]), for the ones known to be coming their row ahead of that, and
-    /// for the ones that were and aren't offered, that row greyed. A pinned submenu comes whole,
-    /// its rows filled the same way as under "More options" (#88).
-    fn pinned_rows_of(&self, keys: &[String], pinned: &[String]) -> Vec<(String, MenuEntry)> {
-        let mut found: Vec<(String, MenuEntry)> = Vec::new();
-        if self.shell_children().is_none() {
-            return found;
-        }
-        let shown = |key: &&String| pinned.contains(*key) && !self.hides_name(key);
-        for key in keys.iter().filter(shown) {
-            let row = if let Some(entry) = self.read_pin(key) {
-                remember_pin(key, entry);
-                Some(entry.clone())
-            } else if let Some(ix) = self.coming.iter().position(|k| k == key) {
-                coming_row(key, ix)
-            } else if self.gone_pins.contains(key) {
-                let mut row = coming_row(key, 0);
-                if let Some(row) = &mut row {
-                    grey(row);
-                }
-                row
-            } else {
-                None
-            };
-            found.extend(row.map(|row| (key.clone(), row)));
-        }
-        found
-    }
-
-    /// Puts `found` (pin key, row) in place of the rows of the pinned commands `before` at
-    /// `start`, and returns whose rows are there now. An open pinned submenu or the highlight
-    /// stays on its row (by key), and what follows moves along.
-    fn splice_pinned(
-        &mut self,
-        start: usize,
-        before: &[String],
-        found: Vec<(String, MenuEntry)>,
-    ) -> Vec<String> {
-        let (after, rows): (Vec<String>, Vec<MenuEntry>) = found.into_iter().unzip();
-        let (old, added) = (before.len(), after.len());
-        let end = start + old;
-        self.entries.splice(start..end, rows);
-        let first = (0..added.max(old)).find(|&ix| before.get(ix) != after.get(ix));
-        if let Some(first) = first {
-            self.note_moved(0, start + first);
-        }
-        // Where a row now is; `None` for a pinned row that went away.
-        let shift = |ix: usize| {
-            if ix >= end {
-                Some(ix + added - old)
-            } else if ix >= start {
-                let key = before.get(ix - start)?;
-                after.iter().position(|k| k == key).map(|at| start + at)
-            } else {
-                Some(ix)
-            }
-        };
-        if let Some(&first) = self.open.first() {
-            if let Some(first) = shift(first) {
-                self.open[0] = first;
-            } else {
-                // Its pinned submenu went away: closed.
-                self.open.clear();
-                self.highlighted = Some(start);
-            }
-        } else {
-            // Highlight was on a pinned row that went away: on the row now in its place.
-            self.highlighted = self.highlighted.map(|ix| shift(ix).unwrap_or(start));
-        }
-        after
-    }
-}
-
-/// Where pinned Windows commands are drawn among the main menu's rows: before the row at `at`,
-/// those of `keys` that are pinned and in the menu, in that order; now `drawn`, one row each.
-#[derive(Clone, Debug, Default)]
-pub(super) struct PinSpot {
-    at: usize,
-    keys: Vec<String>,
-    drawn: Vec<String>,
-}
-
-impl PinSpot {
-    const fn new(at: usize, keys: Vec<String>) -> Self {
-        let drawn = Vec::new();
-        Self { at, keys, drawn }
+        let mut row = coming_row(key, 0)?;
+        grey(&mut row);
+        Some(row)
     }
 }
 
@@ -690,7 +543,7 @@ impl Explorer {
         let Some(key) = menu.pending.clone() else {
             return;
         };
-        let real = menu.entries.iter().find_map(|e| match e {
+        let real = main_rows(&menu.entries).find_map(|e| match e {
             MenuEntry::Item(i)
                 if i.pin.as_deref() == Some(key.as_str())
                     && !matches!(
@@ -785,19 +638,43 @@ impl Explorer {
         cx.notify();
     }
 
-    /// "Share" of the Windows menu: the system's share panel over this window, and the menu's
-    /// `sessions` released, as its command isn't run there ([`SHARE_VERB`]).
-    ///
-    /// [`SHARE_VERB`]: crate::shell::SHARE_VERB
-    pub(super) fn share_files(
-        &mut self,
-        targets: &[(PathBuf, bool)],
-        sessions: impl Iterator<Item = u64>,
-        cx: &mut Context<Self>,
-    ) {
+    /// Lets go of the Windows menus of `sessions`, for a row of theirs that Arke runs itself.
+    pub(super) fn release_menus(&self, sessions: impl Iterator<Item = u64>) {
         for session in sessions {
             self.services.shell.release_shell_menu(session);
         }
+    }
+
+    /// "Add to Start menu", in the place of Windows' "Pin to Start" ([`PIN_TO_START_VERB`]). Says
+    /// where the items are now, as nothing in Arke shows it.
+    ///
+    /// [`PIN_TO_START_VERB`]: crate::shell::PIN_TO_START_VERB
+    pub(super) fn add_to_start(&self, targets: &[(PathBuf, bool)]) {
+        let shell = Arc::clone(&self.services.shell);
+        let tx = self.events_tx.clone();
+        let items: Vec<PathBuf> = targets.iter().map(|(path, _)| path.clone()).collect();
+        spawn_thread("add-to-start", move || {
+            let said = match shell.add_to_start(&items) {
+                Ok(made) => {
+                    if !made.is_empty() {
+                        let _ = tx.send(AppEvent::Made {
+                            verb: "menu.add_to_start",
+                            items: made,
+                        });
+                    }
+                    Ok(t!("menu.added_to_start").into_owned())
+                }
+                Err(err) => Err(t!("dnd.shortcut_failed", error = err).into_owned()),
+            };
+            let _ = tx.send(AppEvent::Notice(said));
+        });
+    }
+
+    /// "Share" of the Windows menu: the system's share panel over this window, as its command
+    /// isn't run in the menu's process ([`SHARE_VERB`]).
+    ///
+    /// [`SHARE_VERB`]: crate::shell::SHARE_VERB
+    pub(super) fn share_files(&mut self, targets: &[(PathBuf, bool)], cx: &mut Context<Self>) {
         let files: Vec<PathBuf> = targets.iter().map(|(path, _)| path.clone()).collect();
         let title = match files.as_slice() {
             [file] => file
@@ -857,7 +734,7 @@ impl Explorer {
 
 /// Whether `menu` was read only up to a point, the most items that are read: it is partly read, and
 /// not because of a submenu left to fill, so any item may be missing from it.
-fn cut_short(menu: &ShellMenu) -> bool {
+pub(super) fn cut_short(menu: &ShellMenu) -> bool {
     fn left_to_fill(entries: &[ShellMenuEntry]) -> bool {
         entries.iter().any(|entry| match entry {
             ShellMenuEntry::Submenu { children, lazy, .. } => {
@@ -913,11 +790,11 @@ fn remember_rows(kind: &'static str, count: usize, cx: &mut Context<Explorer>) {
     });
 }
 
-/// Windows menu items that are of no use outside File Explorer. Pinning to Start only works from
-/// there: to any other program Windows answers "access denied" (#344), and Files hides it too. A
-/// file's "Add to Favorites" adds it to File Explorer's Home, so in Arke, which has favorites of
-/// its own, it looked as if nothing happened (#666).
-const EXPLORER_ONLY_VERBS: &[&str] = &["pintostartscreen", "unpinfromstartscreen", "pintohomefile"];
+/// Windows menu items that are of no use outside File Explorer. What is pinned to Start can only be
+/// taken off from there: to any other program Windows answers "access denied" (#344). A file's "Add
+/// to Favorites" adds it to File Explorer's Home, so in Arke, which has favorites of its own, it
+/// looked as if nothing happened (#666).
+const EXPLORER_ONLY_VERBS: &[&str] = &["unpinfromstartscreen", "pintohomefile"];
 
 /// Windows' submenus Arke's menu may have its own of.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1020,7 +897,7 @@ fn is_class_id(verb: Option<&str>) -> bool {
 /// its own (`is_duplicate_submenu`), and so does the lone "Open with..." Windows shows for a type
 /// no app opens. A program that adds the same row twice, once the classic way and once as a
 /// packaged command (Bandizip's "New folder"), keeps the classic one (#941).
-fn without_duplicates(
+pub(super) fn without_duplicates(
     shell: Vec<ShellMenuEntry>,
     ours: &[MenuEntry],
     pinned: &[String],
@@ -1172,7 +1049,10 @@ fn covered_verbs(ours: &[MenuEntry]) -> Vec<&'static str> {
 /// The Windows menu without what is blocked for File Explorer (`Shell Extensions\Blocked`,
 /// #731): the rows whose canonical verb is a blocked class id (a packaged app's command), at any
 /// level. A submenu left with nothing goes too.
-fn without_blocked(entries: Vec<ShellMenuEntry>, blocked: &[String]) -> Vec<ShellMenuEntry> {
+pub(super) fn without_blocked(
+    entries: Vec<ShellMenuEntry>,
+    blocked: &[String],
+) -> Vec<ShellMenuEntry> {
     if blocked.is_empty() {
         return entries;
     }
@@ -1812,12 +1692,12 @@ mod duplicate_tests {
         assert_eq!(labels(&kept), ["Scan", "Scan", "New Folder"]);
     }
 
-    /// File Explorer's own favorites and Start menu aren't offered (#344, #666); a folder's "Pin
-    /// to Quick access" is.
+    /// File Explorer's own favorites and taking off Start aren't offered (#344, #666); a folder's
+    /// "Pin to Quick access" is.
     #[test]
     fn what_only_explorer_shows_goes() {
         let menu = vec![
-            shell_item("Pin to Start", Some("pintostartscreen")),
+            shell_item("Unpin from Start", Some("unpinfromstartscreen")),
             shell_item("Add to Favorites", Some("pintohomefile")),
             shell_item("Pin to Quick access", Some("pintohome")),
         ];

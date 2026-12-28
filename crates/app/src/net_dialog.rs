@@ -1200,30 +1200,18 @@ impl NetDialog {
             .filter(|p| !p.as_os_str().is_empty())
             .map(PathBuf::from);
         let request = crate::shell::PickRequest {
+            folders: false,
             title: t!("net.key_pick_title").into_owned(),
             filter_name: t!("net.key_pick_filter").into_owned(),
             patterns: "*.*".to_owned(),
             folder,
         };
-        let shell = Arc::clone(&self.shell);
-        let owner = crate::explorer::Explorer::owner_from(window);
-        let (tx, rx) = flume::bounded(1);
-        crate::explorer::spawn_thread("pick-key-file", move || {
-            let _ = tx.send(shell.pick_file(&request, owner));
+        crate::pick_file::pick_file(&self.shell, request, window, cx, |this, path, cx| {
+            this.key_file.update(cx, |input, cx| {
+                input.set_text(path.to_string_lossy().into_owned(), cx);
+            });
+            cx.notify();
         });
-        cx.spawn(async move |this, cx| match rx.recv_async().await {
-            Ok(Ok(Some(path))) => {
-                let _ = this.update(cx, |this, cx| {
-                    this.key_file.update(cx, |input, cx| {
-                        input.set_text(path.to_string_lossy().into_owned(), cx);
-                    });
-                    cx.notify();
-                });
-            }
-            Ok(Err(err)) => log::warn!("file dialog failed: {err}"),
-            _ => {}
-        })
-        .detach();
     }
 
     /// SFTP's sign-in method: password or key file.
@@ -1294,7 +1282,7 @@ impl NetDialog {
                                     None => field(&self.port, window, cx),
                                 },
                             )
-                            .w(crate::theme::scaled_px(80.)),
+                            .w(crate::theme::width_for_text(80.)),
                         ),
                 )
                 .child(labeled(

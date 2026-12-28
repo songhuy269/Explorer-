@@ -284,6 +284,8 @@ impl Explorer {
         self.sync_status_total();
         self.sync_asked_sizes();
         self.sync_cloud_states(window, cx);
+        self.sync_version_marks(cx);
+        self.sync_program_marks(cx);
     }
 }
 
@@ -413,6 +415,7 @@ impl Explorer {
             .on_action(cx.listener(Self::unless_asking(Self::focus_search)))
             .on_action(cx.listener(Self::unless_asking(Self::focus_computer_search)))
             .on_action(cx.listener(Self::unless_asking(Self::toggle_search_mode)))
+            .on_action(cx.listener(Self::unless_asking(Self::on_run_custom)))
             .on_action(cx.listener(Self::unless_asking(Self::copy_as_path)))
             .on_action(cx.listener(Self::unless_asking(Self::add_to_shelf)))
             .on_action(cx.listener(Self::unless_asking(Self::toggle_hidden)))

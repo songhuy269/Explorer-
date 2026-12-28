@@ -25,6 +25,8 @@
 //!   arke --video-host           (internal) hidden process playing Quick Look's videos, see `video_host.rs`
 //!   arke --phone-host           (internal) hidden process reaching phones and other portable
 //!                               devices, see `phone_host.rs`
+//!   arke --overlay-host         (internal) hidden process asking a program for its marks on files,
+//!                               see `platform/windows/overlay_host.rs`
 //!   arke --pick-file            (internal) one file dialog for Settings, see `platform/src/windows/picker.rs`
 //!   arke --admin-helper         (internal, Linux, started by pkexec as root) runs one operation as
 //!                               administrator, see `platform/linux/admin.rs`
@@ -86,10 +88,12 @@ mod cli;
 mod cloud_places;
 mod commands;
 mod crashlog;
+mod custom_commands;
 #[cfg(feature = "demo-devices")]
 mod demo_phone;
 mod disk_turns;
 mod drive_check;
+mod drive_looks;
 mod droppable;
 mod explorer;
 mod external;
@@ -111,7 +115,6 @@ mod layout;
 #[cfg(windows)]
 mod legacy_tools;
 mod localized;
-mod locked_drives;
 mod low_memory;
 mod media;
 mod media_budget;
@@ -139,6 +142,7 @@ mod phone_host;
 mod photo_box;
 // Where Arke keeps its files; part of the platform layer (`platform/src/paths.rs`)
 use platform::paths;
+mod pick_file;
 mod place_names;
 mod platform;
 mod prefs;
@@ -169,11 +173,13 @@ mod shell_host;
 mod spring;
 mod startup_wait;
 mod sys_strip;
+mod system_look;
 mod texts;
 #[cfg(windows)]
 mod thumb_host;
 mod touch_hold;
 mod tray;
+mod type_facts;
 mod ui_stall;
 #[cfg(windows)]
 mod uninstall;
@@ -210,7 +216,8 @@ use crate::app_windows::open_explorer;
 use crate::assets::Assets;
 use crate::bench::Bench;
 use crate::child_hosts::{
-    prewarm_shell_host, run_phone_host, run_shell_host, run_thumb_host, run_video_host,
+    prewarm_shell_host, run_overlay_host, run_phone_host, run_shell_host, run_thumb_host,
+    run_video_host,
 };
 use crate::cli::{Args, BenchArg, edit_label, parse_args, text_args};
 use crate::explorer::Services;
@@ -388,7 +395,12 @@ fn hand_to_explorer(target: &str) {
     reason = "Startup order (args, handoff to the resident process, window, settings-driven pieces) reads best top to bottom in one place"
 )]
 fn app_main(mut args: Args) {
-    if run_shell_host() || run_thumb_host() || run_video_host() || run_phone_host() {
+    if run_shell_host()
+        || run_thumb_host()
+        || run_video_host()
+        || run_phone_host()
+        || run_overlay_host()
+    {
         return;
     }
     // Launched by the old version (auto-update): wait for it to exit before taking over residency.
@@ -700,6 +712,7 @@ fn app_main(mut args: Args) {
         let api_queue = start_api(cx, &services);
         if bench.is_none() {
             follow_drive_removals(cx, &services);
+            recycle_bin::follow_bin_held(Arc::clone(&services.shell), Arc::clone(&services.fs), cx);
         }
         if resident && bench.is_none() {
             install_tray(cx, &services, &store);
@@ -825,11 +838,10 @@ fn app_main(mut args: Args) {
             platform::sys::warm_up_recycle_bin();
             // How pinned Windows commands looked, for the first menu (#278), and what the menus
             // had.
-            let pinned = settings::SettingsStore::global(cx)
-                .read(cx)
-                .settings
-                .menu_pinned
-                .clone();
+            let settings = &settings::SettingsStore::global(cx).read(cx).settings;
+            let own = custom_commands::keys(&settings.commands).into_iter();
+            let mut pinned = settings.menu_pinned.clone();
+            pinned.extend(own.map(str::to_owned));
             let _ = std::thread::Builder::new()
                 .name("menu-icons-load".into())
                 .spawn(move || {

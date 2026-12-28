@@ -22,6 +22,7 @@
 //! - `commands.rs`: running what was picked;
 //! - `windows_menu.rs`: the Windows menu under "Show more options" and pinned commands;
 //! - `recall.rs`: its items as they were the last time, drawn until it is read;
+//! - `warmed.rs`: what the menus read ahead of the first right click had;
 //! - `new_types.rs`: the file types under a folder's "New";
 //! - `open_with.rs`: a file's "Open with" submenu and the apps it lists;
 //! - `archive.rs`: compressing and extracting;
@@ -58,23 +59,30 @@ mod recall;
 mod render;
 mod sample;
 mod side;
+mod submenus;
+#[cfg(any(windows, test))]
+mod warmed;
 mod windows_menu;
 use access::own_access;
 pub(crate) use access::{Cues, assign_access};
 #[cfg(test)]
 use access::{button_key, button_text_access, drawn_text};
-pub(crate) use archive::Archives;
+pub(crate) use archive::{Archives, Pack, Placed};
 pub(super) use keys::SUBMENU_DELAY;
 pub(crate) use parts::ShellMenuEvent;
 #[cfg(test)]
 pub(crate) use parts::forget_absent;
+#[cfg(any(windows, test))]
+pub(crate) use warmed::learn_warmed_menu;
+
 use render::footer_start;
 pub(crate) use render::{
     access_key_text, access_text, action_label, action_room, submenu_chevron, widest,
 };
 pub(crate) use sample::sample as menu_sample;
 pub(crate) use sample::{
-    MenuKind, Owner as MenuOwner, Shown, ShownButton, ShownRow, built_layout as menu_built_layout,
+    Inside, MenuKind, Owner as MenuOwner, Shown, ShownButton, ShownRow,
+    built_layout as menu_built_layout,
 };
 pub(crate) use side::{PlaceMenu, SideMenu, SideRow};
 #[cfg(test)]
@@ -262,6 +270,8 @@ pub(crate) enum MenuCommand {
     /// A file's "Open with" submenu: open with the nth app Windows offers for its type, as read
     /// when the submenu opened (`explorer/menu/open_with.rs`, #821).
     OpenWithType(usize),
+    /// One of the user's own commands, by its key (`custom_commands.rs`).
+    Custom(&'static str),
     /// Windows menu item read for "Show more options".
     Shell(u32),
     /// Item of one extension's menu, read on its own for a pinned command (its own session).
@@ -388,6 +398,7 @@ pub(crate) const fn glyph_for(command: MenuCommand) -> Option<Icon> {
         C::AddToShelf => Icon::Shelf,
         C::ToggleSync => Icon::Link,
         C::ToggleCompare => Icon::Compare,
+        C::Custom(_) => Icon::Bolt,
         _ => return None,
     })
 }
@@ -424,7 +435,7 @@ fn drop_shadowed_button_keys(entries: &mut [MenuEntry]) {
 
 /// The command (`commands.rs`) a menu row does as well as its key does, for the rows whose key the
 /// user can change. The shortcut column shows that key as it is now, or none. A row not here keeps
-/// the key it is built with: one that can't change (Enter opens, Alt+Enter is Properties).
+/// the key it is built with: one that can't change (Enter opens).
 pub(crate) const fn command_id(command: MenuCommand) -> Option<&'static str> {
     use MenuCommand as C;
     Some(match command {
@@ -448,6 +459,8 @@ pub(crate) const fn command_id(command: MenuCommand) -> Option<&'static str> {
         C::Copy => "copy",
         C::Rename => "rename",
         C::Delete => "delete",
+        C::Properties => "properties",
+        C::Custom(key) => key,
         _ => return None,
     })
 }
@@ -482,7 +495,7 @@ pub(crate) fn show_keys(entries: &mut [MenuEntry], cx: &App) {
 
 fn decorate(entries: &mut [MenuEntry]) {
     drop_shadowed_button_keys(entries);
-    for entry in entries {
+    for entry in submenus::main_rows_mut(entries) {
         match entry {
             MenuEntry::Item(item) if item.icon.is_none() => item.glyph = glyph_for(item.command),
             MenuEntry::Actions(items) => {
@@ -588,6 +601,15 @@ impl MenuEntry {
                 default,
                 icon: i,
             } => {
+                // Named for what it does here (`add_to_start`).
+                let starts = verb
+                    .as_deref()
+                    .is_some_and(|v| v.eq_ignore_ascii_case(crate::shell::PIN_TO_START_VERB));
+                let (label, access) = if starts {
+                    (t!("menu.add_to_start").into_owned(), None)
+                } else {
+                    (label, access)
+                };
                 let mut path = parent.to_vec();
                 path.push(&label);
                 let pin = Some(pin_key(&path));
@@ -883,9 +905,9 @@ pub(crate) struct ContextMenu {
     /// "More options" ends with the one-time line about its pins; set once it has been shown.
     pin_hint: bool,
     pin_hint_shown: std::cell::Cell<bool>,
-    /// Where the pinned Windows commands are drawn among Arke's rows, before "Show more options"
-    /// (`windows_menu::PinSpot`): one spot right above it unless the layout places them.
-    pin_spots: Vec<windows_menu::PinSpot>,
+    /// Where the pinned Windows commands are drawn among Arke's rows, before "Show more options":
+    /// right above it unless the layout places them.
+    pin_rows: submenus::PinRows,
     /// Single extensions' menus read for pinned commands, by session, while they are held.
     parts: Vec<(u64, Vec<MenuEntry>)>,
     /// Id those were asked for with (the whole menu's request).
@@ -1076,7 +1098,7 @@ impl ContextMenu {
             pin_flash: false,
             pin_hint: false,
             pin_hint_shown: std::cell::Cell::new(false),
-            pin_spots: Vec::new(),
+            pin_rows: submenus::PinRows::default(),
             parts: Vec::new(),
             parts_request: None,
             drop_request: None,

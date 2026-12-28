@@ -419,11 +419,7 @@ impl Sidebar {
         custom: Option<Arc<gpui::RenderImage>>,
     ) -> AnyElement {
         match custom {
-            Some(image) => gpui::img(image)
-                .size(theme::icon())
-                .flex_none()
-                .object_fit(gpui::ObjectFit::Contain)
-                .into_any_element(),
+            Some(image) => crate::explorer::file_icon(image, theme::icon()),
             None => tab.folder_icon(pane),
         }
     }
@@ -638,7 +634,7 @@ impl Sidebar {
             DraggedTab {
                 ix,
                 title: drag_title,
-                root: tab.root(tab.active_pane),
+                root: tab.root(tab.active_pane).cloned(),
             },
             move |dragged, grab, _, cx| {
                 let _ = workspace.update(cx, |ws, cx| {
