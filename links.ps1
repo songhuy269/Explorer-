@@ -93,8 +93,8 @@ function BraveMain { @(Get-CimInstance Win32_Process -Filter "Name='brave.exe'" 
 function Titles { [T]::Wins() }
 "--- a stand-in for the site, on this machine alone"
 $cert = New-SelfSignedCertificate -DnsName 'claude.ai', 'github.com', 'accounts.google.com' -CertStoreLocation Cert:\LocalMachine\My
-Export-Certificate $cert -FilePath c.cer | Out-Null; Import-Certificate c.cer -CertStoreLocation Cert:\LocalMachine\Root | Out-Null
-Export-PfxCertificate $cert -FilePath c.pfx -Password (ConvertTo-SecureString 'x' -AsPlainText -Force) | Out-Null
+Export-Certificate -Cert $cert -FilePath c.cer | Out-Null; Import-Certificate c.cer -CertStoreLocation Cert:\LocalMachine\Root | Out-Null
+Export-PfxCertificate -Cert $cert -FilePath c.pfx -Password (ConvertTo-SecureString 'x' -AsPlainText -Force) | Out-Null
 Add-Content "$env:WINDIR\System32\drivers\etc\hosts" "`n127.0.0.1 claude.ai`n127.0.0.1 github.com`n127.0.0.1 accounts.google.com"
 Start-Process node -ArgumentList 'site.js' -WindowStyle Hidden; Start-Sleep 3
 $session.session_windows[0].tabs += @{ page = 'claude2'; panes = @('C:\pics'); active_pane = 0; ratio = 0.5 }; $session.session_windows[0].active = 1
@@ -103,18 +103,18 @@ Start-Process $Exe; Start-Sleep 70; Shot 'claude2' 0 0 1024 768 60; Titles
 Get-ChildItem "$env:LOCALAPPDATA\SH" | ForEach-Object Name
 (BraveMain).CommandLine
 "--- a plain link"
-[T]::Go(400, 180); [T]::Click($false); Start-Sleep 25; Shot 'plain' 0 0 1024 768 60; Titles
+[T]::Go(500, 260); [T]::Click($false); Start-Sleep 25; Shot 'plain' 0 0 1024 768 60; Titles
 function Back { Api '{"v":1,"cmd":"run","id":"prev_tab"}' | Out-Null; Start-Sleep 3 }
 Get-Content seen.txt
 Back; Shot 'again' 0 0 1024 768 60
 "--- a link opened by script"
-[T]::Go(400, 260); [T]::Click($false); Start-Sleep 8; Shot 'script' 0 0 1024 768 60; Titles
+[T]::Go(500, 340); [T]::Click($false); Start-Sleep 8; Shot 'script' 0 0 1024 768 60; Titles
 Back
 "--- opened empty, then sent on"
-[T]::Go(400, 340); [T]::Click($false); Start-Sleep 8; Shot 'late' 0 0 1024 768 60; Titles
+[T]::Go(500, 420); [T]::Click($false); Start-Sleep 8; Shot 'late' 0 0 1024 768 60; Titles
 Back
 "--- a sign-in pop-up stays"
-[T]::Go(400, 420); [T]::Click($false); Start-Sleep 8; Shot 'popup' 0 0 1024 768 60; Titles
+[T]::Go(500, 500); [T]::Click($false); Start-Sleep 8; Shot 'popup' 0 0 1024 768 60; Titles
 Get-Content seen.txt
 Select-String "$env:LOCALAPPDATA\SH\sh.log" -Pattern 'panic|\[crash\]|second Claude' | ForEach-Object Line
 "failed: $script:bad"
