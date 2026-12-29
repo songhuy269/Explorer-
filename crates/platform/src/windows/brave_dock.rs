@@ -1653,6 +1653,12 @@ pub fn quit(child: isize, styles: Styles, app: DockApp, at_exit: bool) {
     if !app.lingers() || pid == 0 {
         return;
     }
+    if app == DockApp::TelegramAir {
+        // Shown again by SH after it hid itself once, it takes its window for hidden still, and
+        // its close does nothing: it stayed on the desktop, and running.
+        // SAFETY: a request to the window's own thread; a window gone makes it fail, ignored.
+        let _ = unsafe { ShowWindowAsync(hwnd(child), SW_HIDE) };
+    }
     if at_exit {
         // Not ended blindly later: SH started again right away (an update) docks the same window
         // in its restored tab, and its program was then killed under it.
