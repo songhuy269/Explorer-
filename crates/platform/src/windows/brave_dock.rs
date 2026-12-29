@@ -461,6 +461,9 @@ fn app_page(brave: &mut std::process::Command, profile: &str, page: &str) {
         .arg(dir)
         .arg("--no-first-run")
         .arg("--no-default-browser-check")
+        // Brave works out by itself whether other windows cover this one. Back in sight with its
+        // tab it was taken for covered a while longer: it stayed blank and lost the first press.
+        .arg("--disable-features=CalculateNativeWinOcclusion")
         .arg(format!("--app={page}"));
 }
 
