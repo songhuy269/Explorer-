@@ -44,6 +44,9 @@ public static class T {
   [DllImport("user32.dll")] public static extern IntPtr GetWindow(IntPtr h, uint c);
   public static IntPtr Tg() { return FindWindow("Tauri Window", null); }
   public static string Wins() { var s = new StringBuilder(); EnumWindows((h, p) => { if (IsWindowVisible(h) && Name(h).StartsWith("Chrome_WidgetWin_1")) s.AppendLine("   " + Name(h) + " " + Rect(h) + " owner " + GetWindow(h, 4)); return true; }, IntPtr.Zero); return s.ToString(); }
+  [DllImport("user32.dll")] static extern IntPtr WindowFromPoint(Point p);
+  [DllImport("user32.dll")] static extern bool GetCursorPos(out Point p);
+  public static string Under() { Point p; GetCursorPos(out p); var h = WindowFromPoint(p); return p + " " + Name(h) + " " + Rect(h); }
   public static IntPtr ShMain() { IntPtr m = IntPtr.Zero; EnumWindows((h, p) => { if (IsWindowVisible(h) && Name(h).StartsWith("SHWindow '") && !Name(h).EndsWith("''")) { m = h; return false; } return true; }, IntPtr.Zero); return m; }
   public static IntPtr Box { get { return FindWindow("SHPhotoBox", null); } }
   public static Point Mid(IntPtr h) { RECT r; GetWindowRect(h, out r); return new Point((r.l + r.r) / 2, (r.t + r.b) / 2); }
@@ -113,8 +116,14 @@ Back
 [T]::Go(500, 340); [T]::Click($false); Start-Sleep 8; Shot 'script' 0 0 1024 768 60; Titles
 Back
 "--- opened empty, then sent on"
-[T]::Go(500, 420); [T]::Click($false); foreach ($i in 1..6) { Start-Sleep -m 700; Titles }; Start-Sleep 4; Shot 'late' 0 0 1024 768 60
+function Log { (Get-Content seen.txt | Select-Object -Last 4) -join ' |' }
+[T]::Go(500, 420); "   under the mouse: $([T]::Under()) front $([T]::Name([T]::GetForegroundWindow()))"; [T]::Click($false); Start-Sleep 2; "   1: $(Log)"
+if ((Log) -notmatch 'late') { [T]::Go(480, 415); [T]::Click($false); Start-Sleep 2; "   2: $(Log)" }
+foreach ($i in 1..6) { Start-Sleep -m 700; Titles }; Start-Sleep 4; Shot 'late' 0 0 1024 768 60
 Get-Content seen.txt; Back; Titles
+foreach ($k in 1..4) { if (-not ([T]::Wins() -match 'stand-in')) { Api '{"v":1,"cmd":"run","id":"prev_tab"}' | Out-Null; Start-Sleep 3 }
+  $y = @(340, 260)[$k % 2]; $c = @(Get-Content seen.txt).Count; [T]::Go(500, $y); [T]::Click($false); Start-Sleep 6; "   round $k at $y : $(@(Get-Content seen.txt).Count - $c) new, $(Log)" }
+if (-not ([T]::Wins() -match 'stand-in')) { Api '{"v":1,"cmd":"run","id":"prev_tab"}' | Out-Null; Start-Sleep 3 }
 "--- a sign-in pop-up stays"
 if (-not ([T]::Wins() -match 'stand-in')) { Api '{"v":1,"cmd":"run","id":"next_tab"}' | Out-Null; Start-Sleep 3 }
 [T]::Go(500, 500); [T]::Click($false); foreach ($i in 1..4) { Start-Sleep 1; Titles }; Start-Sleep 3; Shot 'popup' 0 0 1024 768 60
