@@ -1,0 +1,17 @@
+{
+  "manifest_version": 3,
+  "name": "SH links",
+  "version": "1.0",
+  "description": "Opens the links of this window in SH's Brave tab.",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA0ahpwp87cQHGCoyQ1gsyCnHgu8f07fhjcCIyGSNmba/bGj2em+b0DaXy0QlgOjY0I3KDXyy5kO+QxKyQ7/K/dPk6ImHtAlG3IPFjgsp+DbbI08N9x5sV9EhzYq/94aI6MXIrlaEr7RKH0oYBpF2oVpKUhEHFNbih1R7x3uV5zEGGPCXbCox33CutwwSq7n+/+exewFsUivWzNbdU6fuAI7IuWHJqIUKveSD+x1qi7R4sBS1QArJBQ6B3v2lkKBFvZN+KszSt19UtaXscepr/CwG9fym/Cww3wPgKv7RsqbKMzlULc+nprmzNT8/Y9BTHFcPHTvyTU8U1RDGtgp7OwwIDAQAB",
+  "permissions": ["nativeMessaging", "webNavigation"],
+  "background": { "service_worker": "background.js" },
+  "content_scripts": [
+    {
+      "matches": ["https://claude.ai/*", "https://*.claude.ai/*", "https://*.claudeusercontent.com/*"],
+      "js": ["leaves.js", "page.js"],
+      "run_at": "document_start",
+      "all_frames": true
+    }
+  ]
+}

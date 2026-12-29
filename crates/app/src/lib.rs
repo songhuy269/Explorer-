@@ -278,6 +278,29 @@ pub fn run() -> std::process::ExitCode {
         let json = serde_json::json!({ "v": api::VERSION, "cmd": "open_url", "url": url });
         return run_api_cli(&json.to_string());
     }
+    // SH: started by the second Claude's Brave with a link pressed there (`claude_links.rs`): it goes
+    // the same way, from a process of its own, as this one's output is Brave's.
+    #[cfg(windows)]
+    if args.get(1).map(String::as_str) == Some(arke_platform::windows::claude_links::ORIGIN) {
+        let open = |url: &str| {
+            let sh = std::env::current_exe().and_then(|exe| {
+                std::process::Command::new(exe)
+                    .args([platform::programs::links::URL_ARG, url])
+                    .stdin(std::process::Stdio::null())
+                    .stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null())
+                    .status()
+            });
+            sh.is_ok_and(|status| status.success())
+        };
+        let done =
+            arke_platform::windows::claude_links::answer(std::io::stdin(), std::io::stdout(), open);
+        return if done.is_ok() {
+            std::process::ExitCode::SUCCESS
+        } else {
+            std::process::ExitCode::FAILURE
+        };
+    }
     // SH: `SH.exe --dock-end <pid> <window>`: started by an SH that quits, to end a program whose
     // close button only hides it, unless a new SH took its window in (`brave_dock.rs`).
     if args.get(1).map(String::as_str) == Some(platform::programs::dock::END_ARG) {

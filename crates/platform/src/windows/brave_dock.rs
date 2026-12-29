@@ -418,6 +418,14 @@ impl DockApp {
                 }
             }
             if self == Self::Claude2 {
+                match super::claude_links::prepare(&sh_folder()) {
+                    Ok(folder) => {
+                        let mut load = std::ffi::OsString::from("--load-extension=");
+                        load.push(folder);
+                        command.arg(load);
+                    }
+                    Err(e) => log::warn!("the second Claude's links stay in its Brave: {e}"),
+                }
                 app_page(&mut command, CLAUDE2_PROFILE, "https://claude.ai/");
             }
             return command.spawn().map(drop);
@@ -435,14 +443,18 @@ impl DockApp {
     }
 }
 
-/// Makes `brave` show `page` as an app (no tab strip, no address bar), in a Brave of its own: its
-/// own `profile` folder, so its own sign-in.
-fn app_page(brave: &mut std::process::Command, profile: &str, page: &str) {
-    let folder = std::env::var_os("LOCALAPPDATA")
+/// `%LOCALAPPDATA%\\SH`.
+fn sh_folder() -> PathBuf {
+    std::env::var_os("LOCALAPPDATA")
         .map(PathBuf::from)
         .unwrap_or_default()
         .join("SH")
-        .join(profile);
+}
+
+/// Makes `brave` show `page` as an app (no tab strip, no address bar), in a Brave of its own: its
+/// own `profile` folder, so its own sign-in.
+fn app_page(brave: &mut std::process::Command, profile: &str, page: &str) {
+    let folder = sh_folder().join(profile);
     let mut dir = std::ffi::OsString::from("--user-data-dir=");
     dir.push(&folder);
     brave

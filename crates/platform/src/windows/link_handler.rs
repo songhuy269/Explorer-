@@ -19,7 +19,7 @@ const PROG_ID: &str = "SH.URL";
 const CLIENT: &str = r"Software\Clients\StartMenuInternet\SH";
 
 /// Sets one string value (`name` `None`: the key's default) under HKCU\`key`, making the key.
-fn set(key: &str, name: Option<&str>, value: &str) -> bool {
+pub(super) fn set(key: &str, name: Option<&str>, value: &str) -> bool {
     let key_w = wide(key);
     let mut handle = HKEY::default();
     // SAFETY: key_w is NUL-terminated and outlives the call; handle is a valid out pointer.
