@@ -5,6 +5,8 @@
 //! elsewhere the same names find nothing and do nothing.
 
 #[cfg(windows)]
+pub(crate) use imp::claude_links;
+#[cfg(windows)]
 pub(crate) use imp::shortcuts;
 pub(crate) use imp::{desktop, dock, links, photo_box, sh_build_of};
 
@@ -52,6 +54,11 @@ mod imp {
         pub(crate) use arke_platform::windows::link_handler::{
             URL_ARG, open_default_apps, register,
         };
+    }
+
+    /// Links of the second Claude account's tab, from its Brave.
+    pub(crate) mod claude_links {
+        pub(crate) use arke_platform::windows::claude_links::{ORIGIN, answer};
     }
 
     pub(crate) mod photo_box {

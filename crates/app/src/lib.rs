@@ -281,7 +281,7 @@ pub fn run() -> std::process::ExitCode {
     // SH: started by the second Claude's Brave with a link pressed there (`claude_links.rs`): it goes
     // the same way, from a process of its own, as this one's output is Brave's.
     #[cfg(windows)]
-    if args.get(1).map(String::as_str) == Some(arke_platform::windows::claude_links::ORIGIN) {
+    if args.get(1).map(String::as_str) == Some(platform::programs::claude_links::ORIGIN) {
         let open = |url: &str| {
             let sh = std::env::current_exe().and_then(|exe| {
                 std::process::Command::new(exe)
@@ -294,7 +294,7 @@ pub fn run() -> std::process::ExitCode {
             sh.is_ok_and(|status| status.success())
         };
         let done =
-            arke_platform::windows::claude_links::answer(std::io::stdin(), std::io::stdout(), open);
+            platform::programs::claude_links::answer(std::io::stdin(), std::io::stdout(), open);
         return if done.is_ok() {
             std::process::ExitCode::SUCCESS
         } else {
