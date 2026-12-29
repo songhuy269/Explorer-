@@ -115,7 +115,8 @@ Api '{"v":1,"cmd":"run","id":"close_tab"}' | Out-Null; Start-Sleep 8; Check (@(T
 $x = "$env:LOCALAPPDATA\Telegram Air\telegram_air.exe"; Start-Process $x; Start-Sleep 12; $w = [T]::Tg(); Shot 'alone' 0 0 1024 768 55
 [T]::PostMessage($w, 0x10, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null; Start-Sleep 3; "   hidden: $(-not [T]::IsWindowVisible($w))"
 [T]::SetForegroundWindow([T]::ShMain()) | Out-Null; [T]::Go(588, 98); [T]::Click($false); Start-Sleep 2; Shot 'apps' 0 0 1024 768 60
-#PICK
+[T]::Go(671, 237); [T]::Click($false); Start-Sleep 5; $w = [T]::Tg(); "   $([T]::Rect($w)) visible $([T]::IsWindowVisible($w))"
+Check ([T]::IsWindowVisible($w) -and [T]::GetWindow($w, 4) -eq [T]::ShMain()) 'the hidden window is taken into the tab'
 Shot 'taken' 0 0 1024 768 55
 Start-Process $h -ArgumentList '--quit' -Wait; Start-Sleep 8; Check (@(Get-Process SH -ErrorAction SilentlyContinue).Count -eq 0) 'SH quit'; "   Telegram left: $(@(Tg).Count)"
 Select-String "$env:LOCALAPPDATA\SH\sh.log" -Pattern 'panic|\[crash\]|did not start' | ForEach-Object Line

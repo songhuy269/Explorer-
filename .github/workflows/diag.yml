@@ -21,7 +21,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           get() { gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$1/artifacts" -q ".artifacts[]|select(.name==\"$2\")|.id")/zip" > $3; }
-                    get 52347133833 SH_v52 new.zip
+                    get 52539614884 SH_v53 new.zip
           ls -la *.zip
       - if: matrix.what == 'update'
         shell: powershell
