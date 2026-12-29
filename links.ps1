@@ -113,10 +113,11 @@ Back
 [T]::Go(500, 340); [T]::Click($false); Start-Sleep 8; Shot 'script' 0 0 1024 768 60; Titles
 Back
 "--- opened empty, then sent on"
-[T]::Go(500, 420); [T]::Click($false); Start-Sleep 8; Shot 'late' 0 0 1024 768 60; Titles
-Back
+[T]::Go(500, 420); [T]::Click($false); foreach ($i in 1..6) { Start-Sleep -m 700; Titles }; Start-Sleep 4; Shot 'late' 0 0 1024 768 60
+Get-Content seen.txt; Back; Titles
 "--- a sign-in pop-up stays"
-[T]::Go(500, 500); [T]::Click($false); Start-Sleep 8; Shot 'popup' 0 0 1024 768 60; Titles
+if (-not ([T]::Wins() -match 'stand-in')) { Api '{"v":1,"cmd":"run","id":"next_tab"}' | Out-Null; Start-Sleep 3 }
+[T]::Go(500, 500); [T]::Click($false); foreach ($i in 1..4) { Start-Sleep 1; Titles }; Start-Sleep 3; Shot 'popup' 0 0 1024 768 60
 Get-Content seen.txt
 Select-String "$env:LOCALAPPDATA\SH\sh.log" -Pattern 'panic|\[crash\]|second Claude' | ForEach-Object Line
 "failed: $script:bad"
