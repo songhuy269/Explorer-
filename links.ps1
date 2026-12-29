@@ -116,13 +116,14 @@ Back
 [T]::Go(500, 340); [T]::Click($false); Start-Sleep 8; Shot 'script' 0 0 1024 768 60; Titles
 Back
 "--- opened empty, then sent on"
+function Nudge { foreach ($q in 1..8) { [T]::SetCursorPos(560 - $q * 6, 300) | Out-Null; Start-Sleep -m 60 } }
 function Log { (Get-Content seen.txt | Select-Object -Last 4) -join ' |' }
 [T]::Go(500, 420); "   under the mouse: $([T]::Under()) front $([T]::Name([T]::GetForegroundWindow()))"; [T]::Click($false); Start-Sleep 2; "   1: $(Log)"
 if ((Log) -notmatch 'late') { [T]::Go(480, 415); [T]::Click($false); Start-Sleep 2; "   2: $(Log)" }
 foreach ($i in 1..6) { Start-Sleep -m 700; Titles }; Start-Sleep 4; Shot 'late' 0 0 1024 768 60
 Get-Content seen.txt; Back; Titles
 foreach ($k in 1..4) { if (-not ([T]::Wins() -match 'stand-in')) { Api '{"v":1,"cmd":"run","id":"prev_tab"}' | Out-Null; Start-Sleep 3 }
-  $y = @(340, 260)[$k % 2]; $c = @(Get-Content seen.txt).Count; [T]::Go(500, $y); [T]::Click($false); Start-Sleep 6; "   round $k at $y : $(@(Get-Content seen.txt).Count - $c) new, $(Log)" }
+  $y = @(340, 260)[$k % 2]; $c = @(Get-Content seen.txt).Count; Nudge; [T]::Go(500, $y); [T]::Click($false); Start-Sleep 6; "   round $k at $y : $(@(Get-Content seen.txt).Count - $c) new, $(Log)" }
 if (-not ([T]::Wins() -match 'stand-in')) { Api '{"v":1,"cmd":"run","id":"prev_tab"}' | Out-Null; Start-Sleep 3 }
 "--- a sign-in pop-up stays"
 if (-not ([T]::Wins() -match 'stand-in')) { Api '{"v":1,"cmd":"run","id":"next_tab"}' | Out-Null; Start-Sleep 3 }
