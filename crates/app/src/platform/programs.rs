@@ -76,6 +76,7 @@ mod imp {
             Claude,
             ChatGpt,
             Zalo,
+            TelegramAir,
             PowerShell,
             Tasks,
             NotepadPp,
@@ -90,7 +91,7 @@ mod imp {
             pub(crate) const fn single_instance(self) -> bool {
                 matches!(
                     self,
-                    Self::Claude | Self::ChatGpt | Self::Zalo | Self::NotepadPp
+                    Self::Claude | Self::ChatGpt | Self::Zalo | Self::TelegramAir | Self::NotepadPp
                 )
             }
             #[expect(clippy::unused_self, reason = "the same signature as on Windows")]

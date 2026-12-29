@@ -5,7 +5,7 @@
 //!
 //! - Brave, PowerShell, the second Claude account: a new window is opened for the tab, and closes
 //!   with it.
-//! - Claude, ChatGPT, Zalo, Notepad++, "Quản lý công việc": the program's one main window is taken
+//! - Claude, ChatGPT, Zalo, Telegram Air, Notepad++, "Quản lý công việc": the program's one main window is taken
 //!   in (the program is opened first if it isn't showing one, through its Start menu entry if need
 //!   be, so Microsoft Store copies open too); closing the tab quits the program ([`quit`]).
 //!
@@ -65,6 +65,8 @@ pub enum DockApp {
     ChatGpt,
     /// Zalo PC: its main window.
     Zalo,
+    /// Telegram Air (Tauri, so WebView2 in a plain window): its main window.
+    TelegramAir,
     /// Windows PowerShell in a console window of its own per tab, started in a folder.
     PowerShell,
     /// SH: "Quản lý công việc" (songhuy269/quanlycv), a portable program run from its own
@@ -242,6 +244,8 @@ impl DockApp {
             Self::Claude => &["claude.exe"],
             Self::ChatGpt => &["chatgpt.exe"],
             Self::Zalo => &["zalo.exe"],
+            // The second: its builds from before Tauri, made with Electron.
+            Self::TelegramAir => &["telegram_air.exe", "telegram air.exe"],
             Self::PowerShell => &["conhost.exe", "openconsole.exe", "powershell.exe"],
             Self::Tasks => &[],
             Self::NotepadPp => &["notepad++.exe"],
@@ -262,7 +266,7 @@ impl DockApp {
         match self {
             Self::Brave | Self::Claude2 | Self::Photos => Some(CHROME_CLASS),
             Self::PowerShell => Some("ConsoleWindowClass"),
-            Self::Claude | Self::ChatGpt | Self::Zalo | Self::Tasks => None,
+            Self::Claude | Self::ChatGpt | Self::Zalo | Self::TelegramAir | Self::Tasks => None,
             Self::NotepadPp => Some("Notepad++"),
         }
     }
@@ -274,6 +278,7 @@ impl DockApp {
             Self::Claude => "Claude",
             Self::ChatGpt => "ChatGPT",
             Self::Zalo => "Zalo",
+            Self::TelegramAir => "Telegram Air",
             Self::PowerShell => "Windows PowerShell",
             Self::Tasks => "QuanLyCongViec",
             Self::Photos => "KhoAnh",
@@ -290,7 +295,10 @@ impl DockApp {
     /// SH: whether its close button only hides it in the notification area, so closing its
     /// tab ends its processes too.
     pub const fn lingers(self) -> bool {
-        matches!(self, Self::Claude | Self::ChatGpt | Self::Zalo)
+        matches!(
+            self,
+            Self::Claude | Self::ChatGpt | Self::Zalo | Self::TelegramAir
+        )
     }
 
     /// Whether starting it again while it runs shows its window instead of a second copy
@@ -298,7 +306,7 @@ impl DockApp {
     pub const fn single_instance(self) -> bool {
         matches!(
             self,
-            Self::Claude | Self::ChatGpt | Self::Zalo | Self::NotepadPp
+            Self::Claude | Self::ChatGpt | Self::Zalo | Self::TelegramAir | Self::NotepadPp
         )
     }
 
@@ -340,6 +348,14 @@ impl DockApp {
                 let path = local()?.join(r"Programs\Zalo\Zalo.exe");
                 path.is_file().then_some(path)
             }
+            Self::TelegramAir => [
+                ("LOCALAPPDATA", r"Telegram Air\telegram_air.exe"),
+                ("ProgramFiles", r"Telegram Air\telegram_air.exe"),
+                ("LOCALAPPDATA", r"Programs\Telegram Air\Telegram Air.exe"),
+            ]
+            .into_iter()
+            .filter_map(|(root, tail)| Some(PathBuf::from(std::env::var_os(root)?).join(tail)))
+            .find(|path| path.is_file()),
             // The Microsoft Store's: started through the Start menu.
             Self::ChatGpt => None,
             Self::PowerShell => None,
@@ -604,6 +620,17 @@ fn is_main_window(hwnd: HWND, app: DockApp) -> bool {
     }
 }
 
+/// Whether `hwnd` is of the class Tauri gives a program's own windows (its helpers have others).
+fn is_tauri_window(hwnd: HWND) -> bool {
+    let mut class = [0u16; 64];
+    // SAFETY: a plain query into a buffer of the given length.
+    let len = unsafe { GetClassNameW(hwnd, &mut class) };
+    usize::try_from(len)
+        .ok()
+        .and_then(|len| class.get(..len))
+        .is_some_and(|name| String::from_utf16_lossy(name) == "Tauri Window")
+}
+
 /// `app`'s main windows on show now (visible, with a title), as raw handles.
 pub fn app_windows(app: DockApp) -> HashSet<isize> {
     unsafe extern "system" fn each(hwnd: HWND, lparam: LPARAM) -> BOOL {
@@ -627,15 +654,18 @@ pub fn app_windows(app: DockApp) -> HashSet<isize> {
 
 /// `app`'s main window on show: the biggest of its visible, titled main windows (programs keep
 /// hidden helper windows with titles too, which showed as an empty tab). Found whatever folder
-/// the program was installed in.
+/// the program was installed in. Telegram Air's also while it is hidden in the notification area:
+/// started again it only brings a window forward that shows already, so nothing would come.
 pub fn main_window(app: DockApp) -> Option<isize> {
     unsafe extern "system" fn each(hwnd: HWND, lparam: LPARAM) -> BOOL {
         // SAFETY: lparam is the &mut (DockApp, Vec) passed below, valid until EnumWindows
         // returns.
         let (app, found) = unsafe { &mut *(lparam.0 as *mut (DockApp, Vec<(i64, isize)>)) };
         // SAFETY: plain queries on a window handle from EnumWindows.
-        let shown =
-            unsafe { IsWindowVisible(hwnd) }.as_bool() && unsafe { GetWindowTextLengthW(hwnd) } > 0;
+        let titled = unsafe { GetWindowTextLengthW(hwnd) } > 0;
+        // SAFETY: as above.
+        let on_show = unsafe { IsWindowVisible(hwnd) }.as_bool();
+        let shown = titled && (on_show || *app == DockApp::TelegramAir && is_tauri_window(hwnd));
         if shown && is_main_window(hwnd, *app) {
             let mut rect = RECT::default();
             // SAFETY: a plain query with a valid out pointer.
@@ -834,6 +864,7 @@ pub fn release_all() {
             DockApp::Claude,
             DockApp::ChatGpt,
             DockApp::Zalo,
+            DockApp::TelegramAir,
             DockApp::NotepadPp,
             DockApp::Tasks,
         ]
@@ -859,7 +890,7 @@ struct Docked {
     at: Option<(i32, i32, i32, i32)>,
     /// Its styles from before, to give it back when it hides itself (SH).
     styles: Styles,
-    /// SH: Claude, ChatGPT, Zalo: while their tab is hidden the window is moved off the
+    /// SH: Claude, ChatGPT, Zalo, Telegram Air: while their tab is hidden the window is moved off the
     /// screens ([`park`]) instead of hidden. Hidden, their page stopped drawing and showed black
     /// for a while when the tab came back; moved back, it shows at once, as it was.
     park: bool,
@@ -1250,8 +1281,11 @@ pub fn dock(child: isize, parent: isize) -> Option<Styles> {
         let name = process_name(child).unwrap_or_default();
         // Claude, ChatGPT and Zalo (Electron, their own title bars) always keep theirs: measured
         // on a window just made (after signing in), the test below could take one for framed.
-        let electron = matches!(name.as_str(), "claude.exe" | "chatgpt.exe" | "zalo.exe");
-        parked = electron;
+        let electron = matches!(
+            name.as_str(),
+            "claude.exe" | "chatgpt.exe" | "zalo.exe" | "telegram air.exe"
+        );
+        parked = electron || name == "telegram_air.exe";
         let own_frame = electron
             || name != "brave.exe"
                 && GetWindowRect(child, &raw mut outer).is_ok()

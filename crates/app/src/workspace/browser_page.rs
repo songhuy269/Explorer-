@@ -53,6 +53,7 @@ pub(super) const fn app_name(app: DockApp) -> &'static str {
         DockApp::Claude => "Claude",
         DockApp::ChatGpt => "ChatGPT",
         DockApp::Zalo => "Zalo",
+        DockApp::TelegramAir => "Telegram Air",
         DockApp::PowerShell => "PowerShell",
         DockApp::Tasks => "Quản lý công việc",
         DockApp::NotepadPp => "Notepad++",
@@ -68,11 +69,12 @@ const fn portable(app: DockApp) -> bool {
 }
 
 /// The programs the Apps menu offers (Brave has its own button).
-pub(super) const MENU_APPS: [DockApp; 8] = [
+pub(super) const MENU_APPS: [DockApp; 9] = [
     DockApp::Claude,
     DockApp::Claude2,
     DockApp::ChatGpt,
     DockApp::Zalo,
+    DockApp::TelegramAir,
     DockApp::Tasks,
     DockApp::Photos,
     DockApp::NotepadPp,
@@ -87,6 +89,7 @@ pub(super) const fn session_page(app: DockApp) -> crate::settings::SessionPage {
         DockApp::Claude => SessionPage::Claude,
         DockApp::ChatGpt => SessionPage::Chatgpt,
         DockApp::Zalo => SessionPage::Zalo,
+        DockApp::TelegramAir => SessionPage::TelegramAir,
         DockApp::PowerShell => SessionPage::Powershell,
         DockApp::Tasks => SessionPage::Tasks,
         DockApp::NotepadPp => SessionPage::Notepadpp,
@@ -102,6 +105,7 @@ pub(super) const fn app_of_page(page: crate::settings::SessionPage) -> Option<Do
         SessionPage::Claude => Some(DockApp::Claude),
         SessionPage::Chatgpt => Some(DockApp::ChatGpt),
         SessionPage::Zalo => Some(DockApp::Zalo),
+        SessionPage::TelegramAir => Some(DockApp::TelegramAir),
         SessionPage::Powershell => Some(DockApp::PowerShell),
         SessionPage::Tasks => Some(DockApp::Tasks),
         SessionPage::Notepadpp => Some(DockApp::NotepadPp),
@@ -115,7 +119,11 @@ pub(super) const fn app_of_page(page: crate::settings::SessionPage) -> Option<Do
 pub(super) const fn app_icon(app: DockApp) -> Icon {
     match app {
         DockApp::Brave => Icon::Globe,
-        DockApp::Claude | DockApp::Claude2 | DockApp::ChatGpt | DockApp::Zalo => Icon::Feedback,
+        DockApp::Claude
+        | DockApp::Claude2
+        | DockApp::ChatGpt
+        | DockApp::Zalo
+        | DockApp::TelegramAir => Icon::Feedback,
         DockApp::PowerShell => Icon::Terminal,
         DockApp::Tasks => Icon::Calendar,
         DockApp::Photos => Icon::Image,

@@ -525,6 +525,8 @@ pub(crate) enum SessionPage {
     Claude,
     Chatgpt,
     Zalo,
+    /// SH: Telegram Air.
+    TelegramAir,
     Powershell,
     /// SH: "Quản lý công việc".
     Tasks,
