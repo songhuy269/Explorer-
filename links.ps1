@@ -122,9 +122,10 @@ function Log { (Get-Content seen.txt | Select-Object -Last 4) -join ' |' }
 if ((Log) -notmatch 'late') { [T]::Go(480, 415); [T]::Click($false); Start-Sleep 2; "   2: $(Log)" }
 foreach ($i in 1..6) { Start-Sleep -m 700; Titles }; Start-Sleep 4; Shot 'late' 0 0 1024 768 60
 Get-Content seen.txt; Back; Titles
-foreach ($k in 1..4) { if (-not ([T]::Wins() -match 'stand-in')) { Api '{"v":1,"cmd":"run","id":"prev_tab"}' | Out-Null; Start-Sleep 3 }
-  $y = @(340, 260)[$k % 2]; $c = @(Get-Content seen.txt).Count; Nudge; [T]::Go(500, $y); [T]::Click($false); Start-Sleep 6; "   round $k at $y : $(@(Get-Content seen.txt).Count - $c) new, $(Log)" }
+foreach ($k in 1..6) { if (-not ([T]::Wins() -match 'stand-in')) { [T]::Go(418, 98); [T]::Click($false); Start-Sleep 2 }
+  $y = @(340, 260)[$k % 2]; $c = @(Get-Content seen.txt).Count; Nudge; [T]::Go(500, $y); [T]::Click($false); Start-Sleep 6; "   round $k at $y  : $(@(Get-Content seen.txt).Count - $c) new, on $([T]::Name([T]::GetForegroundWindow())), $(Log)" }
 if (-not ([T]::Wins() -match 'stand-in')) { Api '{"v":1,"cmd":"run","id":"prev_tab"}' | Out-Null; Start-Sleep 3 }
+Shot 'tabs' 0 0 1024 768 60
 "--- a sign-in pop-up stays"
 if (-not ([T]::Wins() -match 'stand-in')) { Api '{"v":1,"cmd":"run","id":"next_tab"}' | Out-Null; Start-Sleep 3 }
 [T]::Go(500, 500); [T]::Click($false); foreach ($i in 1..4) { Start-Sleep 1; Titles }; Start-Sleep 3; Shot 'popup' 0 0 1024 768 60
