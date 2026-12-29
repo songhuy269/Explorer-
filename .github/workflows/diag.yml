@@ -10,7 +10,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        what: [tg]
+        what: [links]
     steps:
       - uses: actions/checkout@v4
       - if: matrix.what == 'update'
@@ -21,7 +21,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           get() { gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$1/artifacts" -q ".artifacts[]|select(.name==\"$2\")|.id")/zip" > $3; }
-                    get 52543166064 SH_v54 new.zip
+                    get 52584120803 SH_v55 new.zip
           ls -la *.zip
       - if: matrix.what == 'update'
         shell: powershell
@@ -54,9 +54,9 @@ jobs:
           choco install brave -y --no-progress | Select-Object -Last 3
           Push-Location standin; go build -ldflags '-H=windowsgui' -o KhoAnh.exe .; Pop-Location
           Expand-Archive new.zip x; ./photobox.ps1 -Exe (Get-ChildItem x\SH_v*.exe).FullName -Name photobox
-      - if: matrix.what == 'tg'
+      - if: matrix.what == 'links'
         shell: powershell
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          Expand-Archive new.zip x; ./tg.ps1 -Exe (Get-ChildItem x\SH_v*.exe).FullName -Name tg
+          Expand-Archive new.zip x; choco install brave -y --no-progress | Select-Object -Last 3; ./links.ps1 -Exe (Get-ChildItem x\SH_v*.exe).FullName -Name links
