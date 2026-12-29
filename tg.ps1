@@ -89,8 +89,10 @@ function Build { (Get-Item $h).VersionInfo.FilePrivatePart }
 
 function Tg { @(Get-Process telegram_air -ErrorAction SilentlyContinue) }
 "--- the program itself"
-$rel = gh api repos/Ajaxy/telegram-tt/releases --jq '.[0:15][]|.tag_name as $t|.assets[]|select(.name|test("setup.exe$|x64.*exe$"))|$t+" "+.name+" "+.browser_download_url' 2>&1
-$rel | Select-Object -First 5; $u = (@($rel)[0] -split ' ')[-1]
+[Net.ServicePointManager]::SecurityProtocol = 'Tls12'
+$as = @(foreach ($r in 'Ajaxy/telegram-tt', 'Ajaxy/telegram-air') { try { (Invoke-RestMethod "https://api.github.com/repos/$r/releases?per_page=15" -Headers @{ Authorization = "Bearer $env:GH_TOKEN" }) | ForEach-Object { $_.assets } } catch { "   $r $($_.Exception.Message)" | Out-Host } })
+$as | Select-Object -First 12 | ForEach-Object { "   $($_.name) $($_.updated_at)" }
+$u = ($as | Where-Object { $_.name -match '\.exe$' -and $_.name -notmatch 'arm64|aarch64' } | Select-Object -First 1).browser_download_url; "   $u"
 Invoke-WebRequest $u -OutFile tg.exe -UseBasicParsing; Start-Process .\tg.exe -ArgumentList '/S' -Wait; Start-Sleep 5
 Get-ChildItem "$env:LOCALAPPDATA\Telegram Air", "$env:LOCALAPPDATA\Programs\Telegram Air" -Filter *.exe -ErrorAction SilentlyContinue | ForEach-Object FullName
 Get-StartApps | Where-Object Name -match 'Telegram' | ForEach-Object { "$($_.Name) = $($_.AppID)" }
