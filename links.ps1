@@ -120,9 +120,9 @@ function Nudge { foreach ($q in 1..8) { [T]::SetCursorPos(560 - $q * 6, 300) | O
 function Log { (Get-Content seen.txt | Select-Object -Last 4) -join ' |' }
 [T]::Go(500, 420); "   under the mouse: $([T]::Under()) front $([T]::Name([T]::GetForegroundWindow()))"; [T]::Click($false); Start-Sleep 2; "   1: $(Log)"
 if ((Log) -notmatch 'late') { [T]::Go(480, 415); [T]::Click($false); Start-Sleep 2; "   2: $(Log)" }
-foreach ($i in 1..6) { Start-Sleep -m 700; Titles }; Start-Sleep 4; Shot 'late' 0 0 1024 768 60
+foreach ($i in 1..10) { Start-Sleep -m 700; Titles }; Start-Sleep 4; Shot 'late' 0 0 1024 768 60
 Get-Content seen.txt; Back; Titles
-foreach ($k in 1..6) { if (-not ([T]::Wins() -match 'stand-in')) { [T]::Go(418, 98); [T]::Click($false); Start-Sleep 2 }
+foreach ($k in 1..10) { if (-not ([T]::Wins() -match 'stand-in')) { [T]::Go(418, 98); [T]::Click($false); Start-Sleep 2 }
   $y = @(340, 260)[$k % 2]; $c = @(Get-Content seen.txt).Count; Nudge; [T]::Go(500, $y); [T]::Click($false); Start-Sleep 6; "   round $k at $y  : $(@(Get-Content seen.txt).Count - $c) new, on $([T]::Name([T]::GetForegroundWindow())), $(Log)" }
 if (-not ([T]::Wins() -match 'stand-in')) { Api '{"v":1,"cmd":"run","id":"prev_tab"}' | Out-Null; Start-Sleep 3 }
 Shot 'tabs' 0 0 1024 768 60
