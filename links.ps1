@@ -102,11 +102,13 @@ $session.session_windows[0].tabs += @{ page = 'claude2'; panes = @('C:\pics'); a
 Start-Process $Exe; Start-Sleep 70; Shot 'claude2' 0 0 1024 768 60; Titles
 Get-ChildItem "$env:LOCALAPPDATA\SH" | ForEach-Object Name
 (BraveMain).CommandLine
+function Back { Api '{"v":1,"cmd":"run","id":"prev_tab"}' | Out-Null; Start-Sleep 3 }
+Back; Back; Shot 'again' 0 0 1024 768 60; Titles
 "--- a plain link"
 [T]::Go(500, 260); [T]::Click($false); Start-Sleep 25; Shot 'plain' 0 0 1024 768 60; Titles
 function Back { Api '{"v":1,"cmd":"run","id":"prev_tab"}' | Out-Null; Start-Sleep 3 }
-Get-Content seen.txt
-Back; Shot 'again' 0 0 1024 768 60
+Get-Content seen.txt; (BraveMain).CommandLine
+Back
 "--- a link opened by script"
 [T]::Go(500, 340); [T]::Click($false); Start-Sleep 8; Shot 'script' 0 0 1024 768 60; Titles
 Back
