@@ -84,7 +84,7 @@ authorization of the copyright holder.
 - `hayro-interpret` and its crates (Apache-2.0 or MIT): where the letters of a PDF are.
 - `calamine` (MIT): Excel's old and binary workbooks, OpenDocument sheets.
 - What is known of 3ds Max files comes from the Blender add-on `io_scene_max` (GPL-2.0-or-later,
-  Sebastian Sille and others); `src/max.rs` was written after it.
+  Sebastian Schrand); `src/max.rs` was written after it.
 - SketchUp files are read by the SketchUp installed on the PC (`SketchUpAPI.dll`); nothing of it
   is part of SH.
 

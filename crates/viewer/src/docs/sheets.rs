@@ -9,8 +9,8 @@ use super::{Block, Cell, Doc, Sheet};
 use crate::Error;
 
 /// Rows and columns shown.
-const ROWS: usize = 5_000;
-const COLS: usize = 60;
+const ROWS: usize = arke_formats::office::SHEET_ROWS as usize;
+const COLS: usize = arke_formats::office::SHEET_COLS as usize;
 
 pub(super) fn read(bytes: &[u8], wanted: usize) -> Result<Doc, Error> {
     let wrong = |e: calamine::Error| {

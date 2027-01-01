@@ -276,7 +276,9 @@ impl TextSelect {
     /// a selection there (Shift extends the one there is), a double click takes the word, a
     /// triple click the whole piece. Whether anything changed.
     pub(crate) fn press(&self, at: Point<Pixels>, clicks: usize, shift: bool) -> bool {
-        let outside = |cells: &Cells| !cells.view.contains(&at);
+        // From the row numbers or the column letters on it starts at the nearest cell; the bars
+        // at the other edges only scroll.
+        let outside = |cells: &Cells| at.x >= cells.view.right() || at.y >= cells.view.bottom();
         if self.0.borrow().cells.as_ref().is_some_and(outside) {
             return false;
         }
