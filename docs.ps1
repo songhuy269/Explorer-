@@ -111,7 +111,7 @@ foreach ($n in $names) {
   [Windows.Forms.SendKeys]::SendWait($n.Substring(0, 2)); Start-Sleep 3
   if ($i -lt 9) {
     Set-Clipboard -Value 'x'
-    Drag 640 160 980 320; Start-Sleep -m 500
+    Drag 672 170 960 300; Start-Sleep -m 500
     "$n copied: $(Copied)"
   }
   Shot ("p" + [string][char](97 + $i)) 0 0 1024 720 60
