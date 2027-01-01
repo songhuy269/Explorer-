@@ -13,6 +13,7 @@ use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 use arke_viewer::Scene;
+use arke_viewer::docs::Doc;
 use serde::{Deserialize, Serialize};
 
 use crate::shell::OpProgress;
@@ -33,6 +34,8 @@ pub(crate) enum NoScene {
     Unreadable,
     /// A SketchUp file, and no SketchUp on this PC
     NeedsSketchUp,
+    /// It wants a password
+    Protected,
     /// Another item is on screen by now
     MovedOn,
 }
@@ -43,19 +46,28 @@ pub(crate) fn run() {
     if std::io::stdin().lock().read_line(&mut line).is_err() {
         return;
     }
-    let Ok(Ask { path, text }) = serde_json::from_str::<Ask>(&line) else {
+    let Ok(Ask { path, want }) = serde_json::from_str::<Ask>(&line) else {
         return;
     };
-    if text {
-        send_text(&path);
-        std::process::exit(0);
-    }
-    let read = arke_viewer::read(&path);
     let mut out = std::io::BufWriter::with_capacity(1 << 20, std::io::stdout().lock());
-    let sent = match read {
-        Ok(scene) => scene.write(&mut out),
+    let sent = match want {
+        Want::PdfText => {
+            send_text(&path, &mut out);
+            Ok(Ok(()))
+        }
+        Want::Scene => arke_viewer::read(&path).map(|scene| scene.write(&mut out)),
+        Want::Doc { sheet, side } => {
+            arke_viewer::docs::read_doc(&path, sheet, side).map(|doc| doc.write(&mut out))
+        }
+    };
+    let sent = match sent {
+        Ok(sent) => sent,
         Err(error) => {
-            let mark = u8::from(matches!(error, arke_viewer::Error::NeedsSketchUp));
+            let mark = match error {
+                arke_viewer::Error::NeedsSketchUp => 1,
+                arke_viewer::Error::Protected => 2,
+                _ => 0,
+            };
             out.write_all(FAILED)
                 .and_then(|()| out.write_all(&[mark]))
                 .and_then(|()| out.write_all(error.to_string().as_bytes()))
@@ -71,29 +83,37 @@ pub(crate) fn run() {
 #[derive(Debug, Serialize, Deserialize)]
 struct Ask {
     path: PathBuf,
-    /// A PDF's text instead of a model
-    text: bool,
+    want: Want,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+enum Want {
+    /// A model or a drawing
+    Scene,
+    /// The text of a PDF's pages
+    PdfText,
+    /// A document: this sheet of a workbook, a picture with no side longer than this
+    Doc { sheet: usize, side: u32 },
 }
 
 /// Writes a PDF's pages as they are read: [`PAGE`], then the page.
-fn send_text(path: &Path) {
-    let mut out = std::io::BufWriter::new(std::io::stdout().lock());
+fn send_text(path: &Path, out: &mut impl Write) {
     let _ = arke_viewer::pdf::read(path, |page, lines| {
         out.write_all(PAGE)
-            .and_then(|()| arke_viewer::pdf::write_page(&mut out, page, &lines))
+            .and_then(|()| arke_viewer::pdf::write_page(out, page, &lines))
             .is_ok()
     });
     let _ = out.flush();
 }
 
 /// Starts a host and asks it.
-fn start(path: &Path, text: bool) -> std::io::Result<Child> {
+fn start(path: &Path, want: Want) -> std::io::Result<Child> {
     let mut command = command()?;
     let mut child = crate::platform::sys::without_console(&mut command).spawn()?;
     crate::platform::sys::end_with_arke(&child);
     let ask = Ask {
         path: path.to_path_buf(),
-        text,
+        want,
     };
     if let (Some(mut stdin), Ok(line)) = (child.stdin.take(), serde_json::to_string(&ask)) {
         let _ = writeln!(stdin, "{line}");
@@ -109,7 +129,7 @@ pub(crate) fn read_pdf_text(
     mut each: impl FnMut(usize, arke_viewer::pdf::PageText) -> bool,
 ) {
     let began = Instant::now();
-    let mut child = match start(path, true) {
+    let mut child = match start(path, Want::PdfText) {
         Ok(child) => child,
         Err(error) => {
             log::warn!("model host can't start: {error}");
@@ -185,7 +205,50 @@ fn command() -> std::io::Result<Command> {
 /// for or it takes too long. Background thread.
 pub(crate) fn read(path: &Path, stop: &OpProgress) -> Result<Scene, NoScene> {
     let began = Instant::now();
-    let mut child = match start(path, false) {
+    let scene = ask(path, Want::Scene, arke_viewer::BEGINS, stop, |from| {
+        Scene::read(&mut (&arke_viewer::BEGINS[..]).chain(from))
+    })?;
+    log::info!(
+        "model: {} triangles and {} lines of a .{} file in {} ms",
+        scene.tris.len(),
+        scene.paths.len(),
+        extension(path),
+        began.elapsed().as_millis(),
+    );
+    Ok(scene)
+}
+
+/// The document at `path`, read like a model: sheet `sheet` of a workbook, a picture no longer
+/// than `side` on a side.
+pub(crate) fn read_doc(
+    path: &Path,
+    sheet: usize,
+    side: u32,
+    stop: &OpProgress,
+) -> Result<Doc, NoScene> {
+    let began = Instant::now();
+    let want = Want::Doc { sheet, side };
+    let doc = ask(path, want, arke_viewer::docs::DOC_BEGINS, stop, |from| {
+        Doc::read(from)
+    })?;
+    log::info!(
+        "document: a .{} file read in {} ms",
+        extension(path),
+        began.elapsed().as_millis(),
+    );
+    Ok(doc)
+}
+
+/// Asks a host for `want` and reads the answer, which begins with `mark`, with `parse`.
+fn ask<T: Send + 'static>(
+    path: &Path,
+    want: Want,
+    mark: &'static [u8; 8],
+    stop: &OpProgress,
+    parse: fn(&mut BufReader<std::process::ChildStdout>) -> std::io::Result<T>,
+) -> Result<T, NoScene> {
+    let began = Instant::now();
+    let mut child = match start(path, want) {
         Ok(child) => child,
         Err(error) => {
             log::warn!("model host can't start: {error}");
@@ -196,7 +259,10 @@ pub(crate) fn read(path: &Path, stop: &OpProgress) -> Result<Scene, NoScene> {
     if let Some(out) = child.stdout.take() {
         let _ = std::thread::Builder::new()
             .name("model-host-read".into())
-            .spawn(move || tx.send(receive(BufReader::with_capacity(1 << 20, out))));
+            .spawn(move || {
+                let from = BufReader::with_capacity(1 << 20, out);
+                tx.send(receive(from, mark, parse))
+            });
     }
     let answer = loop {
         match rx.recv_timeout(Duration::from_millis(40)) {
@@ -214,25 +280,17 @@ pub(crate) fn read(path: &Path, stop: &OpProgress) -> Result<Scene, NoScene> {
     if stop.cancel.load(Ordering::Relaxed) {
         return Err(NoScene::MovedOn);
     }
-    let took = began.elapsed().as_millis();
     match answer {
-        Some(Ok(scene)) => {
-            log::info!(
-                "model: {} triangles and {} lines of a .{} file in {took} ms",
-                scene.tris.len(),
-                scene.paths.len(),
-                extension(path),
-            );
-            Ok(scene)
-        }
+        Some(Ok(found)) => Ok(found),
         Some(Err((no, why))) => {
             log::info!("model: none of a .{} file: {why}", extension(path));
             Err(no)
         }
         None => {
             log::warn!(
-                "model host gave up on a .{} file after {took} ms",
-                extension(path)
+                "model host gave up on a .{} file after {} ms",
+                extension(path),
+                began.elapsed().as_millis(),
             );
             Err(NoScene::Unreadable)
         }
@@ -244,9 +302,13 @@ fn extension(path: &Path) -> String {
         .map_or_default(|e| e.to_string_lossy().to_ascii_lowercase())
 }
 
-/// What the host wrote: a scene, or why there is none. Anything printed before it (the test
+/// What the host wrote: what was asked for after `mark`, or why there is none. Anything printed before it (the test
 /// harness's lines) is passed over.
-fn receive(mut from: impl BufRead) -> Result<Scene, (NoScene, String)> {
+fn receive<R: BufRead, T>(
+    mut from: R,
+    mark: &[u8; 8],
+    parse: fn(&mut R) -> std::io::Result<T>,
+) -> Result<T, (NoScene, String)> {
     let broken = |e: std::io::Error| (NoScene::Unreadable, e.to_string());
     let mut last = [0_u8; 8];
     for passed in 0.. {
@@ -254,8 +316,8 @@ fn receive(mut from: impl BufRead) -> Result<Scene, (NoScene, String)> {
         from.read_exact(&mut one).map_err(broken)?;
         last.rotate_left(1);
         last[7] = one[0];
-        if last == *arke_viewer::BEGINS {
-            return Scene::read(&mut (&last[..]).chain(from)).map_err(broken);
+        if last == *mark {
+            return parse(&mut from).map_err(broken);
         }
         if last == *FAILED {
             break;
@@ -266,10 +328,10 @@ fn receive(mut from: impl BufRead) -> Result<Scene, (NoScene, String)> {
     }
     let mut why = Vec::new();
     let _ = from.take(10_000).read_to_end(&mut why);
-    let no = if why.first() == Some(&1) {
-        NoScene::NeedsSketchUp
-    } else {
-        NoScene::Unreadable
+    let no = match why.first() {
+        Some(1) => NoScene::NeedsSketchUp,
+        Some(2) => NoScene::Protected,
+        _ => NoScene::Unreadable,
     };
     let why = why.get(1..).unwrap_or_default();
     Err((no, String::from_utf8_lossy(why).into_owned()))
@@ -291,6 +353,27 @@ pub(crate) mod tests {
     /// A box of two triangles on each side, as a text STL.
     pub(crate) const STL: &str = "solid a\nfacet\nouter loop\nvertex 0 0 0\nvertex 2 0 0\n\
                                   vertex 0 1 0\nendloop\nendfacet\nendsolid\n";
+
+    #[test]
+    fn a_real_host_reads_a_document_and_a_picture() {
+        let dir = tempfile::tempdir().unwrap();
+        let text = dir.path().join("thư.rtf");
+        std::fs::write(&text, r"{\rtf1 Xin \b ch\u224?o\par}").unwrap();
+        let stop = OpProgress::default();
+        let Ok(Doc::Text { blocks, .. }) = read_doc(&text, 0, 100, &stop) else {
+            panic!("a text");
+        };
+        assert!(
+            matches!(&blocks[0], arke_viewer::docs::Block::Paragraph(s) if s[1].text == "chào"),
+            "{blocks:?}"
+        );
+        let picture = dir.path().join("a.ppm");
+        std::fs::write(&picture, b"P6 2 1 255 abcdef").unwrap();
+        let Ok(Doc::Picture { width, rgba, .. }) = read_doc(&picture, 0, 100, &stop) else {
+            panic!("a picture");
+        };
+        assert_eq!((width, &rgba[..]), (2, &b"abc\xFFdef\xFF"[..]));
+    }
 
     #[test]
     fn a_real_host_reads_a_model_and_says_why_not() {

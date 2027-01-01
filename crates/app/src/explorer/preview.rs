@@ -68,6 +68,7 @@ use rust_i18n::t;
 use super::{AppEvent, Explorer, kind_icon, spawn_thread};
 use office::{SlidesView, WorkbookView};
 
+mod docs;
 mod folder_total;
 mod load;
 mod office;

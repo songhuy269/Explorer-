@@ -22,6 +22,10 @@ pub struct DirEntry {
     start: u32,
     /// The stream's size in bytes
     pub size: u64,
+    /// Where it stands in the directory; the entry it is in; its neighbors and first child
+    id: u32,
+    parent: u32,
+    links: [u32; 3],
 }
 
 /// An open compound file.
@@ -99,7 +103,7 @@ impl<'r, R: Read + Seek> Cfb<'r, R> {
             mini_stream: Vec::new(),
         };
         let dir = cfb.read_chain(first_dir, None)?;
-        for raw in dir.chunks_exact(128) {
+        for (id, raw) in (0_u32..).zip(dir.chunks_exact(128)) {
             let name_len = usize::from(u16_le(raw, 64)?).min(64);
             let kind = raw[66];
             if kind == 0 {
@@ -117,8 +121,12 @@ impl<'r, R: Read + Seek> Cfb<'r, R> {
                 kind,
                 start,
                 size,
+                id,
+                parent: u32::MAX,
+                links: [u32_le(raw, 68)?, u32_le(raw, 72)?, u32_le(raw, 76)?],
             });
         }
+        cfb.settle();
         if mini_fat_sectors > 0 && first_mini_fat <= MAX_SECTOR {
             let bytes = cfb.read_chain(first_mini_fat, None)?;
             cfb.mini_fat = bytes
@@ -130,6 +138,62 @@ impl<'r, R: Read + Seek> Cfb<'r, R> {
             cfb.mini_stream = Self::chain(&cfb.fat, root.start);
         }
         Some(cfb)
+    }
+
+    /// Notes of every entry which one it is in.
+    fn settle(&mut self) {
+        let place: std::collections::HashMap<u32, usize> = self
+            .entries
+            .iter()
+            .enumerate()
+            .map(|(i, e)| (e.id, i))
+            .collect();
+        let owners: Vec<(u32, u32)> = self
+            .entries
+            .iter()
+            .filter(|e| e.kind != 2)
+            .map(|e| (e.id, e.links[2]))
+            .collect();
+        for (owner, child) in owners {
+            let mut next = vec![child];
+            while let Some(id) = next.pop() {
+                let Some(entry) = place.get(&id).and_then(|&i| self.entries.get_mut(i)) else {
+                    continue;
+                };
+                if entry.parent != u32::MAX {
+                    continue;
+                }
+                entry.parent = owner;
+                next.extend([entry.links[0], entry.links[1]]);
+            }
+        }
+    }
+
+    /// The storages whose name begins with `name`, for [`Self::stream_in`].
+    pub fn storages(&self, name: &str) -> Vec<u32> {
+        let mut found: Vec<&DirEntry> = self
+            .entries
+            .iter()
+            .filter(|e| e.kind == 1 && e.name.starts_with(name))
+            .collect();
+        found.sort_by(|a, b| a.name.cmp(&b.name));
+        found.iter().map(|e| e.id).collect()
+    }
+
+    /// Like [`Self::stream`], of the streams in one storage.
+    pub fn stream_in(&mut self, storage: u32, name: &str, max: u64) -> Option<Vec<u8>> {
+        let entry = self
+            .entries
+            .iter()
+            .find(|e| e.kind == 2 && e.parent == storage && e.name == name)?
+            .clone();
+        self.read_stream(&entry, max)
+    }
+
+    /// Like [`Self::stream`], of the streams in no storage.
+    pub fn stream_in_root(&mut self, name: &str, max: u64) -> Option<Vec<u8>> {
+        let root = self.entries.iter().find(|e| e.kind == 5)?.id;
+        self.stream_in(root, name, max)
     }
 
     /// The directory's entries (all storages and streams, in no particular tree order).
@@ -144,6 +208,10 @@ impl<'r, R: Read + Seek> Cfb<'r, R> {
             .iter()
             .find(|e| e.kind == 2 && e.name == name)?
             .clone();
+        self.read_stream(&entry, max)
+    }
+
+    fn read_stream(&mut self, entry: &DirEntry, max: u64) -> Option<Vec<u8>> {
         let size = entry.size.min(max);
         if entry.size < self.cutoff {
             self.read_mini(entry.start, size)

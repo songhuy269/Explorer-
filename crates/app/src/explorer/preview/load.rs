@@ -592,6 +592,8 @@ pub(super) fn shows_pixel_size(path: &Path, entry: &Entry) -> bool {
         && arke_core::filetype::design_file(ext).is_none()
         // SH: a model's thumbnail or drawing: its facts are shown instead.
         && arke_core::models::ModelKind::for_extension(&ext.to_ascii_lowercase()).is_none()
+        // SH: pictures read by `docs`.
+        || arke_viewer::docs::is_picture(&ext.to_ascii_lowercase())
 }
 
 /// Media details already read, per file as listed (path, modified, size): moving back to a video
@@ -840,6 +842,7 @@ fn wants_file(kind: FileKind, entry: &Entry) -> bool {
     }
     entry.extension() == "gz"
         || super::scene::reads(entry.extension())
+        || super::docs::kind(entry).is_some()
         || arke_core::filetype::design_file(entry.extension()).is_some()
         || arke_core::filetype::can_raw_thumbnail(entry)
         || arke_core::filetype::can_shell_image_thumbnail(entry)
@@ -1308,16 +1311,22 @@ impl PreviewPane {
                         Err(_) => {}
                     }
                 }
-                let data = load(
-                    fs.as_ref(),
-                    shell.as_ref(),
-                    &file,
-                    &target,
-                    show_hidden,
-                    sort,
-                    pdf_target,
-                    &svg,
-                );
+                let doc = super::docs::load(&file, &target, 0, shell.as_ref(), &unpacking);
+                let Ok(doc) = doc else {
+                    return;
+                };
+                let data = doc.unwrap_or_else(|| {
+                    load(
+                        fs.as_ref(),
+                        shell.as_ref(),
+                        &file,
+                        &target,
+                        show_hidden,
+                        sort,
+                        pdf_target,
+                        &svg,
+                    )
+                });
                 // The pictures a Markdown file shows from its folder (#554) come after its text,
                 // which shows first.
                 let pictures = match &data {

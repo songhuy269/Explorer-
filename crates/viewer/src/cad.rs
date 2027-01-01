@@ -336,7 +336,7 @@ fn version_name(code: &str) -> String {
 }
 
 /// The shape of a letter: triangles in parts of the font's em, and how far the next one is.
-type Letter = (Vec<[f64; 2]>, f64);
+pub(crate) type Letter = (Vec<[f64; 2]>, f64);
 
 /// A line of text set in a TrueType font.
 struct Run<'a> {
@@ -437,7 +437,7 @@ impl Font {
 }
 
 /// The glyph of `c`. Symbol fonts (and the old Vietnamese ones) keep their letters 0xF000 up.
-fn glyph_of(face: &ttf_parser::Face<'_>, c: char) -> Option<ttf_parser::GlyphId> {
+pub(crate) fn glyph_of(face: &ttf_parser::Face<'_>, c: char) -> Option<ttf_parser::GlyphId> {
     face.glyph_index(c).or_else(|| {
         let code = u32::from(c);
         let tables = face.tables().cmap?.subtables;
@@ -449,39 +449,72 @@ fn glyph_of(face: &ttf_parser::Face<'_>, c: char) -> Option<ttf_parser::GlyphId>
     })
 }
 
-fn letter(face: &ttf_parser::Face<'_>, c: char) -> Letter {
+/// A letter as triangles, and how far the next one stands, in parts of the em.
+pub(crate) fn letter(face: &ttf_parser::Face<'_>, c: char) -> Letter {
     let em = f64::from(face.units_per_em()).max(1.);
     let Some(id) = glyph_of(face, c) else {
         return (Vec::new(), 0.5);
     };
     let advance = f64::from(face.glyph_hor_advance(id).unwrap_or(0)) / em;
+    (shape_of(face, id), advance)
+}
+
+/// A glyph as triangles, in parts of the em.
+pub(crate) fn shape_of(face: &ttf_parser::Face<'_>, id: ttf_parser::GlyphId) -> Vec<[f64; 2]> {
+    let em = f64::from(face.units_per_em()).max(1.);
     let mut outline = Outline::default();
     face.outline_glyph(id, &mut outline);
     let mut rings = outline.rings;
     rings.retain(|r| r.len() >= 3);
-    let triangles = filled(&rings)
-        .into_iter()
+    // A letter may be put together of parts that lie over one another; which way round a ring
+    // goes tells a part from a hole. Each hole is cut from the smallest part around it.
+    let turn = |r: &[[f64; 2]]| {
+        (0..r.len())
+            .map(|i| {
+                let (a, b) = (r[i], r[(i + 1) % r.len()]);
+                a[0] * b[1] - b[0] * a[1]
+            })
+            .sum::<f64>()
+    };
+    let Some(way) = rings
+        .iter()
+        .map(|r| turn(r))
+        .max_by(|a, b| a.abs().total_cmp(&b.abs()))
+    else {
+        return Vec::new();
+    };
+    let (mut parts, holes): (Vec<_>, Vec<_>) = rings.into_iter().partition(|r| turn(r) * way >= 0.);
+    parts.sort_by(|a, b| turn(a).abs().total_cmp(&turn(b).abs()));
+    let mut groups: Vec<Vec<Vec<[f64; 2]>>> = parts.into_iter().map(|p| vec![p]).collect();
+    for hole in holes {
+        if let Some(group) = groups.iter_mut().find(|g| inside(hole[0], &g[0])) {
+            group.push(hole);
+        }
+    }
+    groups
+        .iter()
+        .flat_map(|g| filled(g))
         .map(|p| [p[0] / em, p[1] / em])
-        .collect();
-    (triangles, advance)
+        .collect()
+}
+
+fn inside(p: [f64; 2], ring: &[[f64; 2]]) -> bool {
+    let mut within = false;
+    let mut last = ring[ring.len() - 1];
+    for &next in ring {
+        if (next[1] > p[1]) != (last[1] > p[1])
+            && p[0] < (last[0] - next[0]) * (p[1] - next[1]) / (last[1] - next[1]) + next[0]
+        {
+            within = !within;
+        }
+        last = next;
+    }
+    within
 }
 
 /// Triangles covering closed rings: a ring inside another one is a hole in it, and a ring inside
 /// that hole is filled again.
 pub(crate) fn filled(rings: &[Vec<[f64; 2]>]) -> Vec<[f64; 2]> {
-    let inside = |p: [f64; 2], ring: &[[f64; 2]]| {
-        let mut within = false;
-        let mut last = ring[ring.len() - 1];
-        for &next in ring {
-            if (next[1] > p[1]) != (last[1] > p[1])
-                && p[0] < (last[0] - next[0]) * (p[1] - next[1]) / (last[1] - next[1]) + next[0]
-            {
-                within = !within;
-            }
-            last = next;
-        }
-        within
-    };
     // How many rings each is in, and the smallest of them.
     let area = |r: &[[f64; 2]]| {
         let mut sum = 0.;

@@ -207,7 +207,7 @@ pub(super) fn load_office(
 /// Documents, workbooks and presentations (their slide list) get a page-shaped frame in the
 /// pane, like PDFs.
 pub(super) fn page_shaped(entry: &Entry) -> bool {
-    office::office_kind(&entry.name).is_some()
+    office::office_kind(&entry.name).is_some() || super::docs::page_shaped(entry)
 }
 
 /// Extra detail rows: sheet and slide counts.
@@ -269,11 +269,22 @@ impl PreviewPane {
             return;
         }
         view.pending = Some(index);
-        let (path, size) = (preview.path.clone(), preview.entry.size);
+        let (path, entry) = (preview.path.clone(), preview.entry.clone());
+        let file = self.on_disk(&path).map(Path::to_path_buf);
         let fs = Arc::clone(&self.services.fs);
+        let shell = Arc::clone(&self.services.shell);
+        let stop = Arc::clone(&self.previewer.unpacking);
         let tx = self.events_tx.clone();
         spawn_thread("preview-sheet", move || {
-            let data = load_office(fs.as_ref(), &path, size, OfficeKind::Workbook, index);
+            let data = if office::office_kind(&entry.name).is_some() {
+                load_office(fs.as_ref(), &path, entry.size, OfficeKind::Workbook, index)
+            } else {
+                // SH: a workbook only `docs` reads.
+                file.and_then(|f| {
+                    super::docs::load(&f, &entry, index, shell.as_ref(), &stop).ok()?
+                })
+                .unwrap_or(PreviewData::Nothing)
+            };
             let _ = tx.send(AppEvent::Preview { generation, data });
         });
         cx.notify();

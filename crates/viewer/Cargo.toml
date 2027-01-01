@@ -21,8 +21,17 @@ flate2.workspace = true
 # Where each letter of a PDF is, for selecting its text (Apache-2.0 or MIT, no unsafe code);
 # Windows draws the pages
 hayro-interpret = { version = "0.10", default-features = false, features = ["embed-fonts", "embed-cmaps"] }
-quick-xml.workspace = true
+quick-xml = { workspace = true, features = ["escape-html"] }
 zip.workspace = true
+ruzstd.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+# Excel's old and binary workbooks and OpenDocument sheets (MIT)
+calamine = "0.40"
+# Texts in Windows' code pages; already in the build through GPUI
+encoding_rs = "0.8"
+# Pictures of formats the rest of SH doesn't decode, in the model host only
+image = { workspace = true, features = ["tga", "dds", "hdr", "exr", "qoi", "pnm", "ff"] }
 thiserror.workspace = true
 log.workspace = true
 
@@ -31,6 +40,3 @@ arke-core.workspace = true
 
 [lints]
 workspace = true
-
-[dev-dependencies]
-image.workspace = true

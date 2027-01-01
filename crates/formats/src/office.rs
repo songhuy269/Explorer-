@@ -18,7 +18,7 @@ use quick_xml::{Reader, XmlVersion};
 /// Largest file previewed.
 pub const MAX_FILE: u64 = 50 * 1024 * 1024;
 /// Decompressed bytes read from a main part (document body, sheet, shared strings).
-const MAX_PART: u64 = 4 * 1024 * 1024;
+const MAX_PART: u64 = 32 * 1024 * 1024;
 /// Decompressed bytes read from relationship, workbook and presentation parts.
 const MAX_META: u64 = 1024 * 1024;
 /// Decompressed bytes read from style parts.
@@ -32,7 +32,7 @@ const MAX_THUMBNAIL: u64 = 4 * 1024 * 1024;
 /// More parts than this isn't an Office document worth listing.
 const MAX_PARTS: usize = 50_000;
 /// Blocks kept from a document.
-pub const MAX_BLOCKS: usize = 800;
+pub const MAX_BLOCKS: usize = 1500;
 /// Characters of text kept from a document.
 const MAX_TEXT: usize = 200_000;
 /// Rows kept from a document table.
@@ -40,9 +40,9 @@ const MAX_TABLE_ROWS: usize = 300;
 /// Characters kept per table or sheet cell.
 const MAX_CELL: usize = 500;
 /// Rows of a sheet shown.
-pub const SHEET_ROWS: u32 = 200;
+pub const SHEET_ROWS: u32 = 3000;
 /// Columns of a sheet shown.
-pub const SHEET_COLS: u32 = 40;
+pub const SHEET_COLS: u32 = 60;
 /// Slides read from a presentation.
 pub const MAX_SLIDES: usize = 300;
 /// Text lines kept per slide.
@@ -3856,7 +3856,7 @@ mod tests {
         for r in 1..=SHEET_ROWS + 5 {
             let _ = write!(
                 data,
-                r#"<row r="{r}"><c r="A{r}"><v>{r}</v></c><c r="AZ{r}"><v>1</v></c></row>"#
+                r#"<row r="{r}"><c r="A{r}"><v>{r}</v></c><c r="CZ{r}"><v>1</v></c></row>"#
             );
         }
         let book = read_workbook(Cursor::new(fixtures::xlsx(&[("S", &data)], &[], "")), 0).unwrap();

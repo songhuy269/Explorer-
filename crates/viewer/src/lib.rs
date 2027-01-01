@@ -7,12 +7,14 @@
 
 mod brep;
 mod cad;
+pub mod docs;
 mod draw;
 mod geo;
 mod ifc;
 mod max;
 mod mesh;
 pub mod pdf;
+mod plain;
 mod scene;
 #[cfg(windows)]
 mod skp;
@@ -32,6 +34,9 @@ pub enum Error {
     /// A SketchUp file, and no SketchUp on this PC to read it with
     #[error("SketchUp isn't installed")]
     NeedsSketchUp,
+    /// It wants a password
+    #[error("protected by a password")]
+    Protected,
     /// The file was read and holds nothing that can be drawn
     #[error("nothing to draw in it")]
     Nothing,
@@ -72,6 +77,26 @@ pub fn reads(ext: &str) -> bool {
             | "stpz"
             | "max"
             | "skp"
+            | "wrl"
+            | "vrml"
+            | "gcode"
+            | "gco"
+            | "nc"
+            | "ngc"
+            | "tap"
+            | "cnc"
+            | "plt"
+            | "hpgl"
+            | "hpg"
+            | "kml"
+            | "kmz"
+            | "gpx"
+            | "geojson"
+            | "shp"
+            | "ttf"
+            | "otf"
+            | "ttc"
+            | "woff"
     )
 }
 
@@ -100,6 +125,14 @@ pub fn read(path: &Path) -> Result<Scene, Error> {
         #[cfg(not(windows))]
         "skp" => Err(Error::NeedsSketchUp),
         "stp" | "step" | "stpz" => ifc::step(path),
+        "wrl" | "vrml" => plain::vrml(path),
+        "gcode" | "gco" | "nc" | "ngc" | "tap" | "cnc" => plain::gcode(path),
+        "plt" | "hpgl" | "hpg" => plain::plot(path),
+        "kml" | "gpx" => plain::earth(path, false),
+        "kmz" => plain::earth(path, true),
+        "geojson" => plain::geojson(path),
+        "shp" => plain::shapes(path),
+        "ttf" | "otf" | "ttc" | "woff" => plain::font(path),
         _ => Err(Error::Unreadable("not a model or a drawing".into())),
     }
 }
