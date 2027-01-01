@@ -117,7 +117,9 @@ foreach ($n in $names) {
   Shot ("p" + [string][char](97 + $i)) 0 0 1024 720 60
   [T]::Go(450, 640); [T]::Click($false); $i++
 }
-"--- Quick Look on the PDF"
+"--- cells"
+[Windows.Forms.SendKeys]::SendWait('cb'); Start-Sleep 3; Set-Clipboard -Value 'x'; Drag 700 185 860 202; Start-Sleep -m 500; "block copied: $(Copied)"; Shot 'px' 0 0 1024 720 60
+[T]::Go(800, 240); "--- Quick Look on the PDF"
 [Windows.Forms.SendKeys]::SendWait('aa'); Start-Sleep 2; [Windows.Forms.SendKeys]::SendWait(' '); Start-Sleep 3
 Drag 300 200 700 300; "look copied: $(Copied)"; Shot 'pz' 0 0 1024 720 60; [Windows.Forms.SendKeys]::SendWait(' '); Start-Sleep 1
 Get-Process SH* | ForEach-Object { "$($_.ProcessName) $($_.Id) $([int]($_.WorkingSet64 / 1MB)) MB" }
