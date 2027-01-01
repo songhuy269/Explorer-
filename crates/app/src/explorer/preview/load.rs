@@ -1489,6 +1489,7 @@ impl PreviewPane {
         // What was loading is in: the picture kept on the stage meanwhile goes.
         self.release_leaving(cx);
         let folder = matches!(data, PreviewData::Folder { .. });
+        let pdf = matches!(data, PreviewData::Pdf { .. });
         if let Some(preview) = self.preview.as_mut() {
             preview.body = match data {
                 PreviewData::Image {
@@ -1571,6 +1572,9 @@ impl PreviewPane {
         // The folder's contents are in: its total size, which takes longer, is worked out now.
         if folder {
             self.start_folder_total(cx);
+        }
+        if pdf {
+            self.start_pdf_text();
         }
     }
 

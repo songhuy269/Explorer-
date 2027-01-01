@@ -1656,7 +1656,8 @@ impl PreviewPane {
         let frame_w = self.pane_frame_w();
         // PDFs get a page-shaped frame from the start, so the layout doesn't jump once it renders.
         let paged = known_kind(&preview.path, &preview.entry) == FileKind::Pdf
-            || super::office::page_shaped(&preview.entry);
+            || super::office::page_shaped(&preview.entry)
+            || matches!(preview.body, PreviewBody::Scene(_));
         let blank = matches!(preview.body, PreviewBody::Cloud | PreviewBody::Locked);
         let auto_h = if paged && !blank {
             self.pdf_frame_h(frame_w)
@@ -1741,7 +1742,15 @@ impl PreviewPane {
             .child(
                 div()
                     .relative()
-                    .min_h(pane_frame_min_h())
+                    // A model is worked in with the mouse: its frame keeps room for that, and the
+                    // details below it scroll.
+                    .min_h(match &preview.body {
+                        PreviewBody::Scene(_) => frame_w
+                            .min(self.props.screen.0.height * 0.4)
+                            .min(frame_h)
+                            .max(pane_frame_min_h()),
+                        _ => pane_frame_min_h(),
+                    })
                     .overflow_hidden()
                     .debug_selector(|| "preview-frame".into())
                     .map(|d| {

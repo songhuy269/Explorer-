@@ -563,13 +563,19 @@ impl PreviewPane {
                         cx.stop_propagation();
                     })),
             )
-            .child(self.scene_buttons(flat, look, cx))
+            .child(self.scene_buttons(flat, look, area.width, cx))
             .into_any_element()
     }
 
     /// The buttons over a model: the whole of it, the sides to look from; over a drawing, its
-    /// ground.
-    fn scene_buttons(&self, flat: bool, look: bool, cx: &mut Context<Self>) -> AnyElement {
+    /// ground. In a narrow pane the sides don't fit.
+    fn scene_buttons(
+        &self,
+        flat: bool,
+        look: bool,
+        width: Pixels,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let fit = quiet_button(
             if look {
                 "ql-scene-fit"
@@ -603,6 +609,9 @@ impl PreviewPane {
                 )),
                 true,
             );
+        }
+        if !look && width < theme::scaled_px(270.) {
+            return floating(pill, true);
         }
         let sides = [
             (
