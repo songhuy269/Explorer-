@@ -359,7 +359,9 @@ const STAYS_LOCAL: &[&str] = &[
     "explorer/preview/video.rs player_button",
     // Quick Look's zoom readouts are pills floating over the preview (R_FULL, overlay),
     // a number that resets the zoom when clicked.
+    "explorer/preview/quick_look.rs percent_chip",
     "explorer/preview/quick_look.rs doc_zoom_chip",
+    "explorer/preview/zoom.rs pane_zoom_chip",
     "explorer/preview/quick_look.rs zoom_chip",
     // A model's pill, as those: the sides to look from are words in it.
     "explorer/preview/scene.rs scene_buttons",

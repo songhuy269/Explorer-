@@ -73,6 +73,7 @@ mod load;
 mod office;
 mod pane;
 mod pdf_pane;
+mod pdf_text;
 mod quick_look;
 mod scene;
 mod select;
@@ -334,6 +335,8 @@ pub(crate) struct PdfView {
     pending: Option<(u32, (u32, u32))>,
     /// The pane's own pages, scrolled through
     pane: pdf_pane::PanePages,
+    /// What the pages say, for selecting it
+    pub(super) text: pdf_text::PdfText,
 }
 
 #[cfg(test)]
@@ -341,6 +344,25 @@ impl PdfView {
     /// The page being turned to while it renders, else the one on screen.
     pub(crate) fn turning_to(&self) -> u32 {
         self.pending.map_or(self.page, |(page, _)| page)
+    }
+}
+
+/// How big a preview's text is drawn: Quick Look's is larger than the pane's, and either is
+/// zoomed.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct TextSize {
+    /// Quick Look's
+    pub(super) large: bool,
+    pub(super) zoom: f32,
+}
+
+impl From<Option<f32>> for TextSize {
+    /// Quick Look's at a zoom, or the pane's as it is.
+    fn from(look: Option<f32>) -> Self {
+        Self {
+            large: look.is_some(),
+            zoom: look.unwrap_or(1.),
+        }
     }
 }
 
@@ -714,6 +736,11 @@ impl Explorer {
             } => {
                 p.handle_zoom_svg(generation, parsed, sharp, cx);
             }
+            AppEvent::PreviewPdfText {
+                generation,
+                page,
+                lines,
+            } => p.handle_pdf_text(generation, page, lines, cx),
             AppEvent::PreviewScene { generation, read } => p.handle_scene(generation, read, cx),
             AppEvent::PreviewFolderTotal { generation, total } => {
                 p.handle_folder_total(generation, total, cx);

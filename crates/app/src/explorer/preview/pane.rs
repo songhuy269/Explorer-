@@ -194,6 +194,10 @@ impl PreviewPane {
             self.look_first.get_mut().take();
         }
         if self.props != props {
+            // The one zoom of a picture goes from the pane to Quick Look, which begins fitted.
+            if self.props.look_open != props.look_open {
+                self.reset_zoom(cx);
+            }
             let hides = |p: &PreviewProps| (p.show_hidden, p.hidden_rules);
             let hiding_changed = hides(&self.props) != hides(&props);
             self.props = props;
@@ -325,6 +329,12 @@ pub(crate) struct Previewer {
     /// The text selected in the pane and in Quick Look (#273).
     pub(super) pane_select: TextSelect,
     pub(super) look_select: TextSelect,
+    /// Step in the document zooms the side pane's text and PDF pages are shown at, and wheel
+    /// notches not yet turned into one.
+    pub(super) pane_zoom: usize,
+    pub(super) pane_wheel: f32,
+    /// Where the middle button's drag over the pane's PDF pages is.
+    pub(super) pane_drag: Option<Point<Pixels>>,
     /// The item's model is being read.
     pub(super) reading_scene: bool,
     /// Drawings are shown on paper, not on the dark ground.
@@ -366,6 +376,9 @@ impl Previewer {
             look_hscrollbar: ScrollbarDrag::default(),
             pane_select: TextSelect::default(),
             look_select: TextSelect::default(),
+            pane_zoom: DOC_ZOOM_NORMAL,
+            pane_wheel: 0.,
+            pane_drag: None,
             reading_scene: false,
             paper: false,
             look_drag: None,
@@ -519,6 +532,7 @@ impl PreviewPane {
         render: &PdfPage,
         area: gpui::Size<Pixels>,
         raised: bool,
+        text: Option<impl IntoElement>,
     ) -> AnyElement {
         let fit = fit_rect(
             Bounds::new(Point::default(), area),
@@ -543,7 +557,9 @@ impl PreviewPane {
                         img(Arc::clone(&render.image))
                             .size_full()
                             .object_fit(ObjectFit::Contain),
-                    ),
+                    )
+                    .relative()
+                    .children(text),
             )
             .into_any_element()
     }
@@ -937,13 +953,14 @@ impl PreviewPane {
     }
 
     /// Text that can be selected and copied (#273): text and code, Markdown, Word documents and
-    /// slides' text. (A sheet's cells are a grid, not running text.)
+    /// slides' text, and a sheet's cells. (A PDF's text lies over its pages' pictures.)
     pub(super) const fn has_text(body: &PreviewBody) -> bool {
         matches!(
             body,
             PreviewBody::Text { .. }
                 | PreviewBody::Markdown(..)
                 | PreviewBody::Document(_)
+                | PreviewBody::Workbook(_)
                 | PreviewBody::Slides(_)
         )
     }
@@ -1025,15 +1042,17 @@ impl PreviewPane {
         )
     }
 
-    /// `frame`: the size of the frame the body is drawn in, and the window's scale factor. Text is
+    /// `zoom`: the text's scale. `frame`: the size of the frame the body is drawn in, and the window's scale factor. Text is
     /// selectable on `select`'s surface.
     pub(super) fn preview_body(
         preview: &Preview,
         scroll: &gpui::ScrollHandle,
         bars: super::office::SheetBars,
         (frame, scale): (gpui::Size<Pixels>, f32),
+        zoom: f32,
         select: &TextSelect,
     ) -> AnyElement {
+        let size = super::TextSize { large: false, zoom };
         match &preview.body {
             // Placed here as on Quick Look's stage, a small picture at its own size (#2559); GPUI
             // sizes by the image's own ratio and portrait photos overflow.
@@ -1072,7 +1091,7 @@ impl PreviewPane {
                 .object_fit(ObjectFit::Contain)
                 .into_any_element(),
             PreviewBody::Text { doc, .. } => {
-                super::text::code_view(doc, None, !Self::is_table_text(preview), scroll, select)
+                super::text::code_view(doc, size, !Self::is_table_text(preview), scroll, select)
             }
             PreviewBody::Archive(listing) => Self::archive_list(listing, scroll),
             PreviewBody::Gzip(inner) => div()
@@ -1095,16 +1114,16 @@ impl PreviewPane {
                 .track_scroll(scroll)
                 .p(theme::s_12())
                 .map(theme::preview_sheet)
-                .child(super::super::markdown_view::markdown(
-                    text, images, false, select,
+                .child(super::super::markdown_view::markdown_at(
+                    text, images, false, zoom, select,
                 ))
                 .into_any_element(),
             PreviewBody::Folder { entries, total } => {
                 Self::folder_list(&preview.path, entries, *total, scroll, None)
             }
-            PreviewBody::Document(doc) => super::office::document_body(doc, false, scroll, select),
+            PreviewBody::Document(doc) => super::office::document_body(doc, size, scroll, select),
             PreviewBody::Workbook(view) => {
-                super::office::sheet_grid(view, false, scroll, Some(bars))
+                super::office::sheet_grid(view, size, scroll, Some(bars), select)
             }
             PreviewBody::Slides(view) => super::office::slides_pane(view, select),
             PreviewBody::Loading(since) if media_loading(&preview.path, &preview.entry) => {
@@ -1736,10 +1755,16 @@ impl PreviewPane {
                     .child(measure)
                     .child({
                         if let PreviewBody::Pdf(view) = &preview.body {
-                            if view.render.pages > 1 {
+                            if view.render.pages > 1 || self.pane_zoom() > 1. {
                                 self.pane_pdf_pages(view, shown, cx)
                             } else {
-                                Self::pdf_page_view(&view.render, shown, false)
+                                let page = Self::pdf_page_view(
+                                    &view.render,
+                                    shown,
+                                    false,
+                                    view.text.layer(0, &self.previewer.pane_select),
+                                );
+                                self.over_pdf(page, view, false, cx)
                             }
                         } else if let PreviewBody::Slides(view) = &preview.body
                             && view.deck.slides.len() > 1
@@ -1757,6 +1782,15 @@ impl PreviewPane {
                             )
                         } else if let PreviewBody::Scene(view) = &preview.body {
                             self.scene_view(view, false, window, cx)
+                        } else if let PreviewBody::Image {
+                            image,
+                            width,
+                            height,
+                            ..
+                        } = &preview.body
+                            && !self.props.look_open
+                        {
+                            self.image_stage((image, *width, *height), shown, false, window, cx)
                         } else if let Some(icon) = self.own_icon(preview) {
                             icon
                         } else if matches!(preview.body, PreviewBody::Locked) {
@@ -1770,6 +1804,7 @@ impl PreviewPane {
                                     Rc::clone(&self.previewer.hscrollbar),
                                 ),
                                 (shown, window.scale_factor()),
+                                self.pane_zoom(),
                                 &self.previewer.pane_select,
                             );
                             // A single slide with a thumbnail shows the picture.
@@ -1796,7 +1831,9 @@ impl PreviewPane {
                             }
                         }
                     })
-                    .children(self.reading_note(preview)),
+                    .children(self.reading_note(preview))
+                    .child(Self::pane_wheel_capture(cx))
+                    .children(self.pane_zoom_chip(preview, cx)),
             )
             .children((!info_hidden).then(|| self.preview_split_handle(cx)))
             .child(div().flex_none().child(self.pane_title(preview, cx)))

@@ -635,6 +635,122 @@ impl PreviewPane {
         DOC_ZOOMS[self.previewer.zoom.doc.min(DOC_ZOOMS.len() - 1)]
     }
 
+    /// The scale the side pane's text and PDF pages are shown at (1.0 = normal).
+    pub(super) fn pane_zoom(&self) -> f32 {
+        DOC_ZOOMS[self.previewer.pane_zoom.min(DOC_ZOOMS.len() - 1)]
+    }
+
+    /// What the pane's own zoom is for: text, sheets and PDF pages. Pictures and models have
+    /// theirs.
+    fn pane_zooms(&self) -> bool {
+        matches!(
+            self.preview.as_ref().map(|p| &p.body),
+            Some(
+                PreviewBody::Pdf(_)
+                    | PreviewBody::Text { .. }
+                    | PreviewBody::Markdown(..)
+                    | PreviewBody::Document(_)
+                    | PreviewBody::Workbook(_)
+            )
+        )
+    }
+
+    /// Ctrl+wheel over the side pane, `notches` of it, with the pointer at `at`: a step of the
+    /// zoom for each whole notch. Whether the pane took it.
+    fn pane_zoom_wheel(&mut self, at: Point<Pixels>, notches: f32, cx: &mut Context<Self>) -> bool {
+        if self.props.look_open || !self.pane_zooms() {
+            return false;
+        }
+        self.previewer.pane_wheel += notches;
+        let whole = self.previewer.pane_wheel.trunc();
+        if whole != 0. {
+            self.previewer.pane_wheel -= whole;
+            let before = self.pane_zoom();
+            self.previewer.pane_zoom = self
+                .previewer
+                .pane_zoom
+                .saturating_add_signed(whole.clamp(-16., 16.) as isize)
+                .min(DOC_ZOOMS.len() - 1);
+            let ratio = self.pane_zoom() / before;
+            if let Some(PreviewBody::Pdf(view)) = self.preview.as_mut().map(|p| &mut p.body) {
+                view.zoomed_in_pane(at, ratio);
+            }
+            cx.notify();
+        }
+        true
+    }
+
+    /// The side pane's zoom while it isn't 100 %; a click goes back.
+    pub(super) fn pane_zoom_chip(
+        &self,
+        _: &Preview,
+        cx: &mut Context<Self>,
+    ) -> Option<gpui::AnyElement> {
+        (self.previewer.pane_zoom != DOC_ZOOM_NORMAL && self.pane_zooms()).then(|| {
+            super::quick_look::percent_chip(
+                "pane-zoom",
+                self.pane_zoom(),
+                cx.listener(|this, _: &gpui::ClickEvent, _, cx| {
+                    this.previewer.pane_zoom = DOC_ZOOM_NORMAL;
+                    cx.notify();
+                }),
+            )
+        })
+    }
+
+    /// Invisible layer over the pane's frame that takes Ctrl+wheel and a pinch (zoom), and the
+    /// sideways wheel of a PDF page wider than the frame, before the content scrolls.
+    pub(super) fn pane_wheel_capture(cx: &mut Context<Self>) -> gpui::AnyElement {
+        use gpui::prelude::*;
+        let this = cx.entity();
+        gpui::canvas(
+            |bounds, _, _| bounds,
+            move |_, bounds, window, _| {
+                let pinched = this.clone();
+                window.on_mouse_event(move |e: &gpui::PinchEvent, phase, _, cx| {
+                    if phase == gpui::DispatchPhase::Capture
+                        && bounds.contains(&e.position)
+                        && pinched.update(cx, |this, cx| {
+                            this.pane_zoom_wheel(e.position, pinch_notches(e.delta), cx)
+                        })
+                    {
+                        cx.stop_propagation();
+                    }
+                });
+                window.on_mouse_event(move |e: &gpui::ScrollEvent, phase, _, cx| {
+                    if phase != gpui::DispatchPhase::Capture || !bounds.contains(&e.position) {
+                        return;
+                    }
+                    let line = crate::theme::scaled_px(20.);
+                    let delta = e.delta.pixel_delta(line);
+                    let used = this.update(cx, |this, cx| {
+                        if e.modifiers.control {
+                            return this.pane_zoom_wheel(
+                                e.position,
+                                wheel_notches(delta.y, line),
+                                cx,
+                            );
+                        }
+                        let sideways = if e.modifiers.shift && delta.x == px(0.) {
+                            delta.y
+                        } else {
+                            delta.x
+                        };
+                        sideways != px(0.) && this.pan_pane_pdf(sideways, cx)
+                    });
+                    if used {
+                        cx.stop_propagation();
+                    }
+                });
+            },
+        )
+        .absolute()
+        .top_0()
+        .left_0()
+        .size_full()
+        .into_any_element()
+    }
+
     /// Ctrl+wheel in Quick Look: `notches` (positive = in) zoom an image around `at`, or step the
     /// document zoom once per whole notch.
     pub(super) fn look_zoom_wheel(

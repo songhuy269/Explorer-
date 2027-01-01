@@ -53,6 +53,27 @@ pub(crate) struct PanePages {
     failed: Vec<u32>,
     /// Pages the last layout showed
     visible: Range<u32>,
+    /// How far pages wider than the frame are moved to the left
+    pan: Pixels,
+}
+
+impl PdfView {
+    /// The pane's scroll position.
+    pub(super) fn pane_scroll(&self) -> gpui::ScrollHandle {
+        self.pane.scroll.0.borrow().base_handle.clone()
+    }
+
+    /// The pane's zoom changed by `ratio` with the pointer at `at`: what is there stays there.
+    pub(super) fn zoomed_in_pane(&mut self, at: gpui::Point<Pixels>, ratio: f32) {
+        let scroll = self.pane_scroll();
+        let (view, offset) = (scroll.bounds(), scroll.offset());
+        let (x, y) = (at.x - view.left(), at.y - view.top());
+        self.pane.pan = ((self.pane.pan + x) * ratio - x).max(px(0.));
+        scroll.set_offset(gpui::point(
+            offset.x,
+            ((offset.y - y) * ratio + y).min(px(0.)),
+        ));
+    }
 }
 
 impl PanePages {
@@ -179,7 +200,13 @@ impl PreviewPane {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let aspect = view.pane.aspect.unwrap_or_else(|| aspect_of(&view.render));
-        let slot = slot_h(frame.width, frame.height, aspect);
+        let zoom = self.pane_zoom();
+        // Zoomed in, a page is as tall as its width asks for.
+        let slot = if zoom > 1. {
+            frame.width * zoom * aspect
+        } else {
+            slot_h(frame.width, frame.height, aspect) * zoom
+        };
         let pages = view.render.pages;
         let base = view.pane.scroll.0.borrow().base_handle.clone();
         // From the scroll offset, not the range the list asks to build: it also builds the first
@@ -203,10 +230,15 @@ impl PreviewPane {
         )
         .track_scroll(&view.pane.scroll)
         .size_full();
+        let list = self.over_pdf(list.into_any_element(), view, false, cx);
         div()
             .relative()
             .size_full()
             .debug_selector(|| "pane-pdf-pages".into())
+            // The middle button moves pages wider or taller than the frame.
+            .on_mouse_move(cx.listener(|this, e: &gpui::MouseMoveEvent, _, cx| {
+                this.drag_pane_pdf(e, cx);
+            }))
             .child(list)
             .child(crate::scrollbar::scrollbar(
                 base,
@@ -255,7 +287,16 @@ impl PreviewPane {
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
         let scale = self.props.screen.1;
-        let target = (device(width, scale), device(slot, scale));
+        let zoom = self.pane_zoom().max(1.);
+        let sheet_w = width * zoom;
+        // A picture past this size would take more memory than it shows.
+        let shrink =
+            (super::zoom::PDF_ZOOM_SIDE / (f32::from(sheet_w.max(slot)) * scale).max(1.)).min(1.);
+        let target = (
+            device(sheet_w * shrink, scale),
+            device(slot * shrink, scale),
+        );
+        let select = self.previewer.pane_select.clone();
         let generation = self.previewer.generation;
         let shell = Arc::clone(&self.services.shell);
         let tx = self.events_tx.clone();
@@ -311,7 +352,10 @@ impl PreviewPane {
             let this = cx.entity();
             cx.defer(move |cx| this.update(cx, Self::evict_pane_pages));
         }
-        let area = gpui::size(width, slot);
+        list.pan = list.pan.min(sheet_w - width).max(px(0.));
+        let pan = list.pan;
+        let area = gpui::size(sheet_w, slot);
+        let text = &view.text;
         range
             .map(|ix| {
                 let page = u32::try_from(ix).unwrap_or(u32::MAX);
@@ -326,8 +370,20 @@ impl PreviewPane {
                     .h(slot + gap())
                     .pb(gap())
                     .debug_selector(move || format!("pane-pdf-page-{}", page + 1))
+                    .overflow_hidden()
                     .child(if let Some(render) = image {
-                        Self::pdf_page_view(render, area, false)
+                        div()
+                            .relative()
+                            .left(-pan)
+                            .w(area.width)
+                            .h(area.height)
+                            .child(Self::pdf_page_view(
+                                render,
+                                area,
+                                false,
+                                text.layer(page, &select),
+                            ))
+                            .into_any_element()
                     } else {
                         // Until it renders: a blank sheet of the slot's shape, pulsing like the
                         // other placeholders (still once it failed, so nothing keeps drawing).
@@ -352,6 +408,60 @@ impl PreviewPane {
                     .into_any_element()
             })
             .collect()
+    }
+
+    /// `page`, the picture of a PDF's page or a list of them: its text can be selected, once any
+    /// is read.
+    pub(super) fn over_pdf(
+        &self,
+        page: AnyElement,
+        view: &PdfView,
+        look: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        if view.text.is_empty() {
+            page
+        } else {
+            self.selectable(page, look, cx)
+        }
+    }
+
+    /// Moves the pane's pages sideways by `by`, when they are wider than the frame. Whether they
+    /// are.
+    pub(super) fn pan_pane_pdf(&mut self, by: Pixels, cx: &mut Context<Self>) -> bool {
+        let wider = self.pane_zoom() > 1.;
+        let Some(PreviewBody::Pdf(view)) = self.preview.as_mut().map(|p| &mut p.body) else {
+            return false;
+        };
+        if !wider {
+            return false;
+        }
+        view.pane.pan = (view.pane.pan - by).max(px(0.));
+        cx.notify();
+        true
+    }
+
+    /// A drag with the middle button over the pane's pages moves them both ways.
+    fn drag_pane_pdf(&mut self, e: &gpui::MouseMoveEvent, cx: &mut Context<Self>) {
+        let held = e.pressed_button == Some(gpui::MouseButton::Middle);
+        let last = self
+            .previewer
+            .pane_drag
+            .replace(e.position)
+            .filter(|_| held);
+        if !held {
+            self.previewer.pane_drag = None;
+        }
+        let Some(last) = last else { return };
+        let by = e.position - last;
+        if let Some(PreviewBody::Pdf(view)) = self.preview.as_ref().map(|p| &p.body) {
+            let scroll = view.pane_scroll();
+            let (offset, most) = (scroll.offset(), scroll.max_offset());
+            let y = (offset.y + by.y).clamp(-most.y, px(0.));
+            scroll.set_offset(gpui::point(offset.x, y));
+        }
+        self.pan_pane_pdf(by.x, cx);
+        cx.notify();
     }
 
     /// A page rendered for the pane's list.

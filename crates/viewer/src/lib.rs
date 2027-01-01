@@ -12,6 +12,7 @@ mod geo;
 mod ifc;
 mod max;
 mod mesh;
+pub mod pdf;
 mod scene;
 #[cfg(windows)]
 mod skp;

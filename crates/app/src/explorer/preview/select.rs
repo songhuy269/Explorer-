@@ -46,7 +46,68 @@ struct Drawn {
     whole: SharedString,
     /// What `layout` lays out: `whole`, or the row of it
     text: SharedString,
-    layout: TextLayout,
+    place: Placed,
+}
+
+/// Where a piece's letters are.
+enum Placed {
+    /// As its text element laid them out
+    Layout(TextLayout),
+    /// On a picture of a page: the line's box, and where each letter begins in it (its byte, and
+    /// the part of the line before it)
+    Letters(Bounds<Pixels>, Rc<[(u32, f32)]>),
+}
+
+impl Placed {
+    fn bounds(&self) -> Bounds<Pixels> {
+        match self {
+            Self::Layout(layout) => layout.bounds(),
+            Self::Letters(bounds, _) => *bounds,
+        }
+    }
+
+    /// The byte of `text` nearest to `at`.
+    fn index_at(&self, text: &str, at: Point<Pixels>) -> usize {
+        match self {
+            Self::Layout(layout) => index_at(layout, text, at),
+            Self::Letters(bounds, stops) => {
+                let part = (at.x - bounds.left()) / bounds.size.width.max(px(1.));
+                stops
+                    .iter()
+                    .min_by(|a, b| (a.1 - part).abs().total_cmp(&(b.1 - part).abs()))
+                    .map_or(0, |s| s.0 as usize)
+            }
+        }
+    }
+}
+
+/// The cells of a sheet on screen: a selection of them is a block, from one cell to another.
+#[derive(Default)]
+pub(crate) struct Cells {
+    /// The part of the window they are seen in
+    pub(crate) view: Bounds<Pixels>,
+    /// How far they are scrolled
+    pub(crate) scrolled: Point<Pixels>,
+    /// Where each row begins, and where the last one ends
+    pub(crate) tops: Vec<Pixels>,
+    /// The same of the columns
+    pub(crate) lefts: Vec<Pixels>,
+}
+
+impl Cells {
+    /// The cell at `at`, or the nearest one.
+    fn at(&self, at: Point<Pixels>) -> Spot {
+        let nth = |edges: &[Pixels], v: Pixels| {
+            edges
+                .partition_point(|e| *e <= v)
+                .saturating_sub(1)
+                .min(edges.len().saturating_sub(2))
+        };
+        Spot {
+            piece: nth(&self.tops, at.y - self.view.top() + self.scrolled.y),
+            offset: nth(&self.lefts, at.x - self.view.left() + self.scrolled.x),
+        }
+    }
 }
 
 #[derive(Default)]
@@ -55,6 +116,8 @@ struct State {
     drawn: BTreeMap<(usize, usize), Drawn>,
     /// Documents: every piece's text, in order, for copying (a text file's lines are its own).
     texts: Vec<SharedString>,
+    /// A sheet: its cells are what is selected.
+    cells: Option<Cells>,
     /// Where the selection started; `None` without one.
     anchor: Option<Spot>,
     /// Where it ends: the spot the pointer is at while dragging.
@@ -76,6 +139,7 @@ impl TextSelect {
         let mut state = self.0.borrow_mut();
         state.drawn.clear();
         state.texts.clear();
+        state.cells = None;
     }
 
     /// A document's next piece, `text`: its number, the text kept for copying.
@@ -90,8 +154,43 @@ impl TextSelect {
         self.0.borrow().texts.len()
     }
 
+    /// A sheet's cells were placed: presses and drags take whole cells of it.
+    pub(crate) fn place_cells(&self, cells: Cells) {
+        self.0.borrow_mut().cells = Some(cells);
+    }
+
+    /// The first and the last row and column of the cells selected, of a sheet.
+    pub(crate) fn block(&self) -> Option<(Spot, Spot)> {
+        let state = self.0.borrow();
+        let (a, b) = (state.anchor?, state.head);
+        let spot = |piece, offset| Spot { piece, offset };
+        Some((
+            spot(a.piece.min(b.piece), a.offset.min(b.offset)),
+            spot(a.piece.max(b.piece), a.offset.max(b.offset)),
+        ))
+    }
+
+    /// A line of letters on a page's picture was placed.
+    pub(crate) fn letters(
+        &self,
+        piece: usize,
+        text: SharedString,
+        bounds: Bounds<Pixels>,
+        stops: Rc<[(u32, f32)]>,
+    ) {
+        let drawn = Drawn {
+            whole: text.clone(),
+            text,
+            place: Placed::Letters(bounds, stops),
+        };
+        self.0.borrow_mut().drawn.insert((piece, 0), drawn);
+    }
+
     /// The selection, in text order, unless it is empty.
     pub(crate) fn selected(&self) -> Option<(Spot, Spot)> {
+        if self.0.borrow().cells.is_some() {
+            return self.block();
+        }
         let (anchor, head) = {
             let state = self.0.borrow();
             (state.anchor?, state.head)
@@ -147,7 +246,7 @@ impl TextSelect {
                 let drawn = Drawn {
                     whole,
                     text: row,
-                    layout,
+                    place: Placed::Layout(layout),
                 };
                 select.0.borrow_mut().drawn.insert((piece, start), drawn);
             },
@@ -162,11 +261,14 @@ impl TextSelect {
     /// The spot at `at`, in the drawn piece there or the nearest one; and that piece's text.
     fn spot_at(&self, at: Point<Pixels>) -> Option<(Spot, SharedString)> {
         let state = self.0.borrow();
+        if let Some(cells) = &state.cells {
+            return Some((cells.at(at), SharedString::default()));
+        }
         let (&(piece, start), drawn) = state
             .drawn
             .iter()
-            .min_by_key(|(_, drawn)| distance(drawn.layout.bounds(), at))?;
-        let offset = start + index_at(&drawn.layout, &drawn.text, at);
+            .min_by_key(|(_, drawn)| distance(drawn.place.bounds(), at))?;
+        let offset = start + drawn.place.index_at(&drawn.text, at);
         Some((Spot { piece, offset }, drawn.whole.clone()))
     }
 
@@ -174,11 +276,17 @@ impl TextSelect {
     /// a selection there (Shift extends the one there is), a double click takes the word, a
     /// triple click the whole piece. Whether anything changed.
     pub(crate) fn press(&self, at: Point<Pixels>, clicks: usize, shift: bool) -> bool {
+        let outside = |cells: &Cells| !cells.view.contains(&at);
+        if self.0.borrow().cells.as_ref().is_some_and(outside) {
+            return false;
+        }
         let Some((spot, text)) = self.spot_at(at) else {
             return false;
         };
         let mut state = self.0.borrow_mut();
         let piece = spot.piece;
+        // A cell is taken whole by one click already.
+        let clicks = if state.cells.is_some() { 1 } else { clicks };
         match clicks {
             2 if !shift => {
                 let word = crate::text_input::word_at(&text, spot.offset.min(text.len()));
@@ -251,6 +359,17 @@ impl TextSelect {
         state.head = Spot {
             piece: last,
             offset: usize::MAX,
+        };
+        state.held = false;
+    }
+
+    /// Selects a sheet's cells from the first one to (`row`, `column`).
+    fn select_block(&self, row: usize, column: usize) {
+        let mut state = self.0.borrow_mut();
+        state.anchor = Some(Spot::default());
+        state.head = Spot {
+            piece: row,
+            offset: column,
         };
         state.held = false;
     }
@@ -458,19 +577,24 @@ pub(crate) fn text_piece(
 /// so the drag reaches what was out of view. Whether it scrolled.
 fn follow_edge(scroll: &ScrollHandle, at: Point<Pixels>) -> bool {
     let view = scroll.bounds();
-    let past = if at.y < view.top() {
-        at.y - view.top()
-    } else if at.y > view.bottom() {
-        at.y - view.bottom()
-    } else {
-        return false;
+    let past = |v: Pixels, low: Pixels, high: Pixels| {
+        if v < low {
+            v - low
+        } else if v > high {
+            v - high
+        } else {
+            Pixels::ZERO
+        }
     };
-    let offset = scroll.offset();
-    let y = (offset.y - past).clamp(-scroll.max_offset().y, Pixels::ZERO);
-    if y == offset.y {
+    let (offset, most) = (scroll.offset(), scroll.max_offset());
+    let next = point(
+        (offset.x - past(at.x, view.left(), view.right())).clamp(-most.x, Pixels::ZERO),
+        (offset.y - past(at.y, view.top(), view.bottom())).clamp(-most.y, Pixels::ZERO),
+    );
+    if next == offset {
         return false;
     }
-    scroll.set_offset(point(offset.x, y));
+    scroll.set_offset(next);
     true
 }
 
@@ -503,6 +627,10 @@ impl PreviewPane {
         };
         let job = match self.preview.as_ref().map(|p| &p.body) {
             Some(PreviewBody::Text { doc, .. }) => doc.copy_job(from, to),
+            Some(PreviewBody::Pdf(view)) => CopyJob::ready(view.text.copied(from, to)),
+            Some(PreviewBody::Workbook(view)) => {
+                CopyJob::ready(super::office::copied_cells(&view.book.sheet, from, to))
+            }
             Some(_) => CopyJob::ready(select.recorded_text(from, to)),
             None => return false,
         };
@@ -517,7 +645,17 @@ impl PreviewPane {
 
     /// The menu's Select all: all of the text where the keys act.
     pub(in crate::explorer) fn select_all_text(&mut self, cx: &mut Context<Self>) {
+        if let Some(PreviewBody::Workbook(view)) = self.preview.as_ref().map(|p| &p.body) {
+            let rows = &view.book.sheet.rows;
+            let columns = rows.iter().map(Vec::len).max().unwrap_or(0);
+            if let (Some(row), Some(column)) = (rows.len().checked_sub(1), columns.checked_sub(1)) {
+                self.keyed_select().select_block(row, column);
+                cx.notify();
+            }
+            return;
+        }
         let last = match self.preview.as_ref().map(|p| &p.body) {
+            Some(PreviewBody::Pdf(view)) => view.text.last(),
             Some(PreviewBody::Text { doc, .. }) => doc.count().checked_sub(1),
             Some(_) => self.keyed_select().pieces().checked_sub(1),
             None => None,
@@ -576,11 +714,15 @@ impl PreviewPane {
         look: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let scroll = if look {
-            self.previewer.look_scroll.clone()
-        } else {
-            self.previewer.scroll.clone()
+        let scroll = match self.preview.as_ref().map(|p| &p.body) {
+            _ if look => self.previewer.look_scroll.clone(),
+            Some(PreviewBody::Pdf(view)) => view.pane_scroll(),
+            _ => self.previewer.scroll.clone(),
         };
+        let cells = matches!(
+            self.preview.as_ref().map(|p| &p.body),
+            Some(PreviewBody::Workbook(_))
+        );
         let over = scroll.clone();
         // While held, the drag is followed wherever the pointer goes, as a text box does.
         let follow = self.text_select(look).held().then(|| {
@@ -609,7 +751,11 @@ impl PreviewPane {
         div()
             .relative()
             .size_full()
-            .cursor(gpui::CursorStyle::IBeam)
+            .cursor(if cells {
+                gpui::CursorStyle::Arrow
+            } else {
+                gpui::CursorStyle::IBeam
+            })
             .debug_selector(move || String::from(if look { "ql-text" } else { "pane-text" }))
             .on_mouse_down(
                 MouseButton::Left,

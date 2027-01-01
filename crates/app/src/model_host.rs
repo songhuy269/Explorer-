@@ -8,11 +8,12 @@
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 use arke_viewer::Scene;
+use serde::{Deserialize, Serialize};
 
 use crate::shell::OpProgress;
 
@@ -22,6 +23,8 @@ pub(crate) const HOST_ARG: &str = "--model-host";
 const TIMEOUT: Duration = Duration::from_secs(180);
 /// Begins what the host writes when it has no scene; as long as a scene's own beginning.
 const FAILED: &[u8; 8] = b"SHfailed";
+/// Begins each page of a PDF's text.
+const PAGE: &[u8; 8] = b"SHpdfpge";
 
 /// Why there is no scene of a file.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -40,9 +43,13 @@ pub(crate) fn run() {
     if std::io::stdin().lock().read_line(&mut line).is_err() {
         return;
     }
-    let Ok(path) = serde_json::from_str::<PathBuf>(&line) else {
+    let Ok(Ask { path, text }) = serde_json::from_str::<Ask>(&line) else {
         return;
     };
+    if text {
+        send_text(&path);
+        std::process::exit(0);
+    }
     let read = arke_viewer::read(&path);
     let mut out = std::io::BufWriter::with_capacity(1 << 20, std::io::stdout().lock());
     let sent = match read {
@@ -58,6 +65,101 @@ pub(crate) fn run() {
     drop(out);
     // At once: taking a big model apart piece by piece would only take time.
     std::process::exit(0);
+}
+
+/// What the host is asked for.
+#[derive(Debug, Serialize, Deserialize)]
+struct Ask {
+    path: PathBuf,
+    /// A PDF's text instead of a model
+    text: bool,
+}
+
+/// Writes a PDF's pages as they are read: [`PAGE`], then the page.
+fn send_text(path: &Path) {
+    let mut out = std::io::BufWriter::new(std::io::stdout().lock());
+    let _ = arke_viewer::pdf::read(path, |page, lines| {
+        out.write_all(PAGE)
+            .and_then(|()| arke_viewer::pdf::write_page(&mut out, page, &lines))
+            .is_ok()
+    });
+    let _ = out.flush();
+}
+
+/// Starts a host and asks it.
+fn start(path: &Path, text: bool) -> std::io::Result<Child> {
+    let mut command = command()?;
+    let mut child = crate::platform::sys::without_console(&mut command).spawn()?;
+    crate::platform::sys::end_with_arke(&child);
+    let ask = Ask {
+        path: path.to_path_buf(),
+        text,
+    };
+    if let (Some(mut stdin), Ok(line)) = (child.stdin.take(), serde_json::to_string(&ask)) {
+        let _ = writeln!(stdin, "{line}");
+    }
+    Ok(child)
+}
+
+/// Reads the text of the PDF at `path` in a host process and hands each page to `each`, until
+/// that returns false, `stop` is asked for or it takes too long. Background thread.
+pub(crate) fn read_pdf_text(
+    path: &Path,
+    stop: &OpProgress,
+    mut each: impl FnMut(usize, arke_viewer::pdf::PageText) -> bool,
+) {
+    let began = Instant::now();
+    let mut child = match start(path, true) {
+        Ok(child) => child,
+        Err(error) => {
+            log::warn!("model host can't start: {error}");
+            return;
+        }
+    };
+    let (tx, rx) = flume::bounded(16);
+    if let Some(out) = child.stdout.take() {
+        let _ = std::thread::Builder::new()
+            .name("pdf-text-read".into())
+            .spawn(move || {
+                let mut from = BufReader::new(out);
+                while past(&mut from, PAGE).is_ok() {
+                    let Ok(page) = arke_viewer::pdf::read_page(&mut from) else {
+                        return;
+                    };
+                    if tx.send(page).is_err() {
+                        return;
+                    }
+                }
+            });
+    }
+    loop {
+        if stop.cancel.load(Ordering::Relaxed) || began.elapsed() > TIMEOUT {
+            break;
+        }
+        match rx.recv_timeout(Duration::from_millis(40)) {
+            Ok((page, lines)) => {
+                if !each(page, lines) {
+                    break;
+                }
+            }
+            Err(flume::RecvTimeoutError::Disconnected) => break,
+            Err(flume::RecvTimeoutError::Timeout) => {}
+        }
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+/// Reads past `mark`, whatever was printed before it.
+fn past(from: &mut impl Read, mark: &[u8; 8]) -> std::io::Result<()> {
+    let mut last = [0_u8; 8];
+    while last != *mark {
+        let mut one = [0];
+        from.read_exact(&mut one)?;
+        last.rotate_left(1);
+        last[7] = one[0];
+    }
+    Ok(())
 }
 
 /// The command that starts a host: this exe with [`HOST_ARG`]; in tests the test binary running
@@ -83,21 +185,13 @@ fn command() -> std::io::Result<Command> {
 /// for or it takes too long. Background thread.
 pub(crate) fn read(path: &Path, stop: &OpProgress) -> Result<Scene, NoScene> {
     let began = Instant::now();
-    let started = command().and_then(|mut command| {
-        let child = crate::platform::sys::without_console(&mut command).spawn()?;
-        crate::platform::sys::end_with_arke(&child);
-        Ok(child)
-    });
-    let mut child = match started {
+    let mut child = match start(path, false) {
         Ok(child) => child,
         Err(error) => {
             log::warn!("model host can't start: {error}");
             return Err(NoScene::Unreadable);
         }
     };
-    if let (Some(mut stdin), Ok(line)) = (child.stdin.take(), serde_json::to_string(path)) {
-        let _ = writeln!(stdin, "{line}");
-    }
     let (tx, rx) = flume::bounded(1);
     if let Some(out) = child.stdout.take() {
         let _ = std::thread::Builder::new()

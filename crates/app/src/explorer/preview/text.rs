@@ -1219,23 +1219,22 @@ fn widest_probe(layout: Rc<RefCell<TextLayout>>) -> impl IntoElement {
 }
 
 /// Text and code: line numbers on the left; long lines wrap and the number stays aligned to the
-/// first row. `zoom` is Quick Look's text scale (`None` in the pane, which is smaller and drawn on
+/// first row. `size` is Quick Look's text scale, or the pane's (which is smaller and drawn on
 /// a sheet). Without `wrap` (tables) lines stay whole and the view scrolls sideways. Its lines are
 /// the pieces of `select`'s surface, by line number.
 pub(super) fn code_view(
     doc: &Rc<TextDoc>,
-    zoom: Option<f32>,
+    size: impl Into<super::TextSize>,
     wrap: bool,
     scroll: &ScrollHandle,
     select: &TextSelect,
 ) -> AnyElement {
-    let large = zoom.is_some();
-    let zoom = zoom.unwrap_or(1.);
+    let super::TextSize { large, zoom } = size.into();
     let font = if large {
-        theme::fs_13() * zoom
+        theme::fs_13()
     } else {
         theme::fs_12()
-    };
+    } * zoom;
     // In pixels the way GPUI works out a line height, so the rows are exactly this tall.
     let spacing = if large {
         gpui::relative(LOOK_LINE_HEIGHT)

@@ -646,6 +646,12 @@ pub(crate) enum AppEvent {
         parsed: Option<Arc<gpui::ParsedSvg>>,
         sharp: Option<preview::SvgSharp>,
     },
+    /// The text of a page of the PDF on screen.
+    PreviewPdfText {
+        generation: u64,
+        page: u32,
+        lines: arke_viewer::pdf::PageText,
+    },
     /// The drawing or model the preview asked for, or why there is none.
     PreviewScene {
         generation: u64,

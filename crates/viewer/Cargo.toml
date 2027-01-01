@@ -18,6 +18,9 @@ earcut = "0.4"
 ttf-parser = "0.25"
 arke-formats.workspace = true
 flate2.workspace = true
+# Where each letter of a PDF is, for selecting its text (Apache-2.0 or MIT, no unsafe code);
+# Windows draws the pages
+hayro-interpret = { version = "0.10", default-features = false, features = ["embed-fonts", "embed-cmaps"] }
 quick-xml.workspace = true
 zip.workspace = true
 thiserror.workspace = true

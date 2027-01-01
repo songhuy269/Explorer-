@@ -10,8 +10,8 @@ use arke_core::format::{format_size, type_label};
 use arke_core::text::TextEncoding;
 use gpui::{
     AnyElement, Bounds, ClickEvent, Context, DispatchPhase, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, Pixels, Point, ScrollEvent, SharedString, Window, anchored,
-    canvas, deferred, div, img, point, prelude::*, px,
+    MouseMoveEvent, MouseUpEvent, Pixels, Point, RenderImage, ScrollEvent, SharedString, Window,
+    anchored, canvas, deferred, div, img, point, prelude::*, px,
 };
 use rust_i18n::t;
 
@@ -229,8 +229,6 @@ impl PreviewPane {
         preview: &Preview,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        // A button on its own: its tooltip below it, as in a bar.
-        use crate::workspace::TooltipBelowExt as _;
         if self.previewer.zoom.doc == DOC_ZOOM_NORMAL
             || matches!(
                 preview.body,
@@ -243,27 +241,10 @@ impl PreviewPane {
         {
             return None;
         }
-        let tip = SharedString::from(t!("preview.doc_zoom_tip").into_owned());
-        Some(floating(
-            div().id("ql-doc-zoom-pill").child(
-                div()
-                    .id("ql-doc-zoom")
-                    .debug_selector(|| "ql-doc-zoom".into())
-                    .a11y_button(tip.clone())
-                    .h(theme::h_ctl())
-                    .px(theme::s_12())
-                    .flex()
-                    .items_center()
-                    .rounded(theme::R_FULL)
-                    .cursor_pointer()
-                    .hover(|s| s.bg(theme::wash_strong()).text_color(theme::text()))
-                    .tooltip_below(tip)
-                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                        this.reset_doc_zoom(cx);
-                    }))
-                    .child(format!("{:.0}%", self.doc_zoom() * 100.)),
-            ),
-            true,
+        Some(percent_chip(
+            "ql-doc-zoom",
+            self.doc_zoom(),
+            cx.listener(|this, _: &ClickEvent, _, cx| this.reset_doc_zoom(cx)),
         ))
     }
 
@@ -277,10 +258,16 @@ impl PreviewPane {
                 .pt(pdf_pad())
                 .px(pdf_pad())
                 .pb(pdf_pad_bottom())
-                .child(Self::pdf_page_view(
-                    &view.render,
-                    self.look_pdf_area(),
+                .child(self.over_pdf(
+                    Self::pdf_page_view(
+                        &view.render,
+                        self.look_pdf_area(),
+                        true,
+                        view.text.layer(view.page, &self.previewer.look_select),
+                    ),
+                    view,
                     true,
+                    cx,
                 ))
                 .children(controls)
                 .into_any_element();
@@ -298,7 +285,9 @@ impl PreviewPane {
             .rounded(theme::r_4())
             .overflow_hidden()
             .shadow(theme::elev_float())
-            .child(img(Arc::clone(&view.render.image)).size_full());
+            .relative()
+            .child(img(Arc::clone(&view.render.image)).size_full())
+            .children(view.text.layer(view.page, &self.previewer.look_select));
         // Sized explicitly: centered while narrower than the stage, scrolling sideways when wider.
         let width = (page.width + pdf_pad() * 2.).max(self.look_area().width);
         let scroller = div()
@@ -321,7 +310,7 @@ impl PreviewPane {
             .relative()
             .size_full()
             .child(Self::with_preview_scrollbar(
-                scroller,
+                self.over_pdf(scroller, view, true, cx),
                 &self.previewer.look_scroll,
                 &self.previewer.look_scrollbar,
             ))
@@ -1048,7 +1037,7 @@ impl PreviewPane {
                 );
             }
             PreviewBody::Document(doc) => {
-                let text = super::office::document_at(
+                let text = super::office::document_body(
                     doc,
                     Some(zoom),
                     &self.previewer.look_scroll,
@@ -1103,6 +1092,7 @@ impl PreviewPane {
                             Rc::clone(&self.previewer.look_hscrollbar),
                         ),
                         (self.look_area(), window.scale_factor()),
+                        1.,
                         select,
                     ),
                 };
@@ -1122,6 +1112,24 @@ impl PreviewPane {
                     .into_any_element();
             }
         };
+        div()
+            .relative()
+            .size_full()
+            .child(self.image_stage((image, width, height), self.look_area(), true, window, cx))
+            .children(self.reading_note(preview))
+            .into_any_element()
+    }
+
+    /// A picture fitted in `area` until the wheel zooms it around the pointer; then a drag moves
+    /// it. In Quick Look (`look`) a click shows it at its actual size, in the pane a double click.
+    pub(super) fn image_stage(
+        &self,
+        (image, width, height): (&Arc<RenderImage>, u32, u32),
+        area: gpui::Size<Pixels>,
+        look: bool,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let view = Rc::clone(&self.previewer.zoom.view);
         let capture = canvas(move |bounds, _, _| view.set(bounds), |_, (), _, _| {})
             .absolute()
@@ -1166,7 +1174,7 @@ impl PreviewPane {
         } else {
             // Compute the fit rect ourselves; GPUI's img sizes by the image ratio and crops
             // portrait photos.
-            let area = Bounds::new(Point::default(), self.look_area());
+            let area = Bounds::new(Point::default(), area);
             let fit = shown_rect(area, width, height, window.scale_factor());
             img(Arc::clone(image))
                 .absolute()
@@ -1177,13 +1185,15 @@ impl PreviewPane {
                 .into_any_element()
         };
         let stage = div()
-            .id("ql-image")
-            .debug_selector(|| "ql-image".into())
+            .id(if look { "ql-image" } else { "pane-image" })
+            .debug_selector(move || if look { "ql-image" } else { "pane-image" }.into())
             .relative()
             .size_full()
             .overflow_hidden()
             .when(self.previewer.zoom.on, |d| d.cursor(gpui::CursorStyle::OpenHand))
-            .when(!self.previewer.zoom.on, |d| d.cursor(gpui::CursorStyle::PointingHand))
+            .when(look && !self.previewer.zoom.on, |d| {
+                d.cursor(gpui::CursorStyle::PointingHand)
+            })
             .child(capture)
             .child(picture)
             .children(sharp)
@@ -1209,12 +1219,13 @@ impl PreviewPane {
             }))
             .on_mouse_up(
                 MouseButton::Left,
-                cx.listener(|this, e: &MouseUpEvent, window, cx| {
+                cx.listener(move |this, e: &MouseUpEvent, window, cx| {
                     let Some((start, _)) = this.previewer.zoom.press.take() else {
                         return;
                     };
                     let moved = e.position - start;
-                    if moved.x.abs() < crate::theme::scaled_px(4.) && moved.y.abs() < crate::theme::scaled_px(4.) {
+                    let clicked = look || e.click_count == 2;
+                    if clicked && moved.x.abs() < crate::theme::scaled_px(4.) && moved.y.abs() < crate::theme::scaled_px(4.) {
                         this.toggle_zoom(e.position, window.scale_factor(), cx);
                     }
                     cx.stop_propagation();
@@ -1233,8 +1244,10 @@ impl PreviewPane {
             .relative()
             .size_full()
             .child(stage)
-            .children(self.reading_note(preview))
-            .child(self.zoom_chip(width, height, window.scale_factor(), cx))
+            .children(
+                (look || self.previewer.zoom.on)
+                    .then(|| self.zoom_chip(width, height, window.scale_factor(), cx)),
+            )
             .into_any_element()
     }
 }
@@ -1392,6 +1405,35 @@ pub(super) fn floating(pill: gpui::Stateful<gpui::Div>, end: bool) -> AnyElement
                 .text_color(theme::text_muted()),
         )
         .into_any_element()
+}
+
+/// A zoom in percent on a pill; a click goes back to 100 %.
+pub(super) fn percent_chip(
+    id: &'static str,
+    zoom: f32,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut gpui::App) + 'static,
+) -> AnyElement {
+    use crate::workspace::TooltipBelowExt as _;
+    let tip = SharedString::from(t!("preview.doc_zoom_tip").into_owned());
+    floating(
+        div().id("percent-pill").child(
+            div()
+                .id(id)
+                .debug_selector(move || id.to_owned())
+                .a11y_button(tip.clone())
+                .h(theme::h_ctl())
+                .px(theme::s_12())
+                .flex()
+                .items_center()
+                .rounded(theme::R_FULL)
+                .cursor_pointer()
+                .hover(|s| s.bg(theme::wash_strong()).text_color(theme::text()))
+                .tooltip_below(tip)
+                .on_click(on_click)
+                .child(format!("{:.0}%", zoom * 100.)),
+        ),
+        true,
+    )
 }
 
 /// "Open" text button (Quick Look's title bar and its empty states); `primary` fills it with the

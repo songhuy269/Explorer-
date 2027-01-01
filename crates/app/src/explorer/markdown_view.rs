@@ -18,17 +18,8 @@ use crate::assets::Icon;
 use crate::theme::{self, UiFont as _};
 
 /// One Markdown document, with the pictures read from its folder (#554), its text selectable on
-/// `select`'s surface. `large` is Quick Look: bigger text and more room between blocks.
-pub(super) fn markdown(
-    doc: &Doc,
-    images: &MdImages,
-    large: bool,
-    select: &TextSelect,
-) -> AnyElement {
-    markdown_at(doc, images, large, 1., select)
-}
-
-/// [`markdown`] with its text scaled by `zoom` (Quick Look's Ctrl+wheel).
+/// `select`'s surface. `large` is Quick Look: bigger text and more room between blocks. `zoom`
+/// scales the text.
 pub(super) fn markdown_at(
     doc: &Doc,
     images: &MdImages,

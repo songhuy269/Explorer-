@@ -1202,10 +1202,12 @@ impl PreviewPane {
                         target: pdf_target,
                         pending: None,
                         pane: super::pdf_pane::PanePages::default(),
+                        text: super::pdf_text::PdfText::default(),
                     }),
                 }),
                 cx,
             );
+            self.start_pdf_text();
             return;
         }
         if entry.is_cloud_placeholder() {
@@ -1544,6 +1546,7 @@ impl PreviewPane {
                         target,
                         pending: None,
                         pane: super::pdf_pane::PanePages::default(),
+                        text: super::pdf_text::PdfText::default(),
                     })
                 }
                 PreviewData::Markdown(doc) => {

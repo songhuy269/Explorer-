@@ -299,7 +299,7 @@ impl PreviewPane {
 
     /// Quick Look on a workbook: the grid, with sheet tabs below when there are several.
     pub(super) fn workbook_look(&self, view: &WorkbookView, cx: &mut Context<Self>) -> AnyElement {
-        let grid = sheet_grid_at(
+        let grid = sheet_grid(
             view,
             Some(self.doc_zoom()),
             &self.previewer.look_scroll,
@@ -307,7 +307,9 @@ impl PreviewPane {
                 std::rc::Rc::clone(&self.previewer.look_scrollbar),
                 std::rc::Rc::clone(&self.previewer.look_hscrollbar),
             )),
+            &self.previewer.look_select,
         );
+        let grid = self.selectable(grid, true, cx);
         if view.book.names.len() < 2 {
             return grid;
         }
@@ -414,22 +416,11 @@ impl PreviewPane {
 /// their text selectable on `select`'s surface.
 pub(super) fn document_body(
     doc: &Document,
-    large: bool,
+    size: impl Into<super::TextSize>,
     scroll: &gpui::ScrollHandle,
     select: &TextSelect,
 ) -> AnyElement {
-    document_at(doc, large.then_some(1.), scroll, select)
-}
-
-/// [`document_body`]; `zoom` is Quick Look's text scale (`None` in the pane).
-pub(super) fn document_at(
-    doc: &Document,
-    zoom: Option<f32>,
-    scroll: &gpui::ScrollHandle,
-    select: &TextSelect,
-) -> AnyElement {
-    let large = zoom.is_some();
-    let zoom = zoom.unwrap_or(1.);
+    let super::TextSize { large, zoom } = size.into();
     div()
         .id("preview-document")
         .size_full()
@@ -1018,26 +1009,26 @@ fn laid_line(side: Side, stroke: Stroke) -> gpui::Div {
 /// ways. Only the rows in view are built.
 pub(super) fn sheet_grid(
     view: &WorkbookView,
-    large: bool,
+    size: impl Into<super::TextSize>,
     scroll: &gpui::ScrollHandle,
     bars: Option<SheetBars>,
+    select: &TextSelect,
 ) -> AnyElement {
-    sheet_grid_at(view, large.then_some(1.), scroll, bars)
+    sheet_grid_at(view, size.into(), scroll, bars, select)
 }
 
-/// [`sheet_grid`]; `zoom` is Quick Look's text scale (`None` in the pane). Rows and columns grow
-/// with the text.
+/// [`sheet_grid`]. Rows and columns grow with the text.
 #[expect(
     clippy::too_many_lines,
     reason = "Header, gutter and cells share the same scroll math; split up they'd pass it all around"
 )]
 fn sheet_grid_at(
     view: &WorkbookView,
-    zoom: Option<f32>,
+    super::TextSize { large, zoom }: super::TextSize,
     scroll: &gpui::ScrollHandle,
     bars: Option<SheetBars>,
+    select: &TextSelect,
 ) -> AnyElement {
-    let large = zoom.is_some();
     let sheet = &view.book.sheet;
     if sheet.rows.is_empty() {
         return div()
@@ -1052,7 +1043,6 @@ fn sheet_grid_at(
             .child(t!("preview.sheet_empty").into_owned())
             .into_any_element();
     }
-    let zoom = zoom.unwrap_or(1.);
     // Quick Look's text is 13 px instead of 12.
     let scale = if large { 13. / 12. } else { 1. } * zoom;
     let cell_h = row_cell_h() * zoom;
@@ -1196,6 +1186,46 @@ fn sheet_grid_at(
                     }
                 }))
         }));
+    // The cells selected, under a wash with a line around it, as in a spreadsheet.
+    let lefts: Vec<Pixels> = std::iter::once(px(0.))
+        .chain(widths.iter().scan(px(0.), |left, w| {
+            *left += *w;
+            Some(*left)
+        }))
+        .collect();
+    let marked = select.block().map(|(from, to)| {
+        let (top, left) = (from.piece.min(rows), from.offset.min(widths.len()));
+        let (bottom, right) = ((to.piece + 1).min(rows), (to.offset + 1).min(widths.len()));
+        div()
+            .debug_selector(|| "sheet-selection".into())
+            .absolute()
+            .left(lefts[left])
+            .top(tops[top])
+            .w(lefts[right] - lefts[left])
+            .h(tops[bottom] - tops[top])
+            .bg(Rgba {
+                a: 0.14,
+                ..theme::signal()
+            })
+            .border_1()
+            .border_color(theme::signal())
+    });
+    let (cells_select, cell_tops) = (select.clone(), tops.clone());
+    let place = gpui::canvas(
+        move |view, _, _| {
+            cells_select.place_cells(super::select::Cells {
+                view,
+                scrolled: point(off_x, off_y),
+                tops: cell_tops,
+                lefts,
+            });
+        },
+        |_, (), _, _| {},
+    )
+    .absolute()
+    .top_0()
+    .left_0()
+    .size_full();
     // The area is known from the last layout: draw again when this one gave it another size.
     let laid_out = scroll.clone();
     let resized = gpui::canvas(
@@ -1221,9 +1251,17 @@ fn sheet_grid_at(
                 .size_full()
                 .overflow_scroll()
                 .track_scroll(scroll)
-                .child(div().w(total_w).h(row_y(rows)).relative().child(cells)),
+                .child(
+                    div()
+                        .w(total_w)
+                        .h(row_y(rows))
+                        .relative()
+                        .child(cells)
+                        .children(marked),
+                ),
         )
         .child(resized)
+        .child(place)
         .when_some(bars, |d, (bar, hbar)| {
             d.child(crate::scrollbar::scrollbar(scroll.clone(), bar))
                 .child(crate::scrollbar::hscrollbar(scroll.clone(), hbar))
@@ -1272,6 +1310,31 @@ fn sheet_grid_at(
         )
     }))
     .into_any_element()
+}
+
+/// The cells from `from` to `to` (row and column), as spreadsheets take them from the clipboard:
+/// a tab between cells, a line for each row.
+pub(super) fn copied_cells(
+    sheet: &Sheet,
+    from: super::select::Spot,
+    to: super::select::Spot,
+) -> String {
+    let rows = (from.piece..=to.piece.min(sheet.rows.len().saturating_sub(1))).map(|r| {
+        (from.offset..=to.offset)
+            .map(|c| {
+                let text = sheet.rows.get(r).and_then(|row| row.get(c));
+                let text = text.map_or("", |cell| &cell.text[..]);
+                // A break or a tab inside a cell: quoted, as spreadsheets do.
+                if text.contains(['\n', '\t', '\r']) {
+                    format!("\"{}\"", text.replace('"', "\"\""))
+                } else {
+                    text.to_owned()
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("\t")
+    });
+    rows.collect::<Vec<_>>().join("\r\n")
 }
 
 // ───────────────────────── Slides ─────────────────────────
