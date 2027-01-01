@@ -10,7 +10,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        what: [view]
+        what: [view, docs]
     steps:
       - uses: actions/checkout@v4
       - if: matrix.what == 'update'
@@ -21,7 +21,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           get() { gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$1/artifacts" -q ".artifacts[]|select(.name==\"$2\")|.id")/zip" > $3; }
-                    get 53171199083 SH_v59 new.zip
+                    get 53175419204 SH_v60 new.zip
           ls -la *.zip
       - if: matrix.what == 'update'
         shell: powershell
@@ -65,5 +65,13 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          foreach ($r in 'RedHaloStudio/Sketchup_Importer', 'martijnberger/pyslapi') { "== $r"; gh api "repos/$r/releases?per_page=4" -q '.[]|.tag_name+" "+([.assets[]|.name+" "+(.size|tostring)]|join(", "))' }
           Expand-Archive new.zip x; ./view.ps1 -Exe (Get-ChildItem x\SH_v*.exe).FullName -Name view
+      - if: matrix.what == 'docs'
+        shell: powershell
+        run: Expand-Archive new.zip x; ./docs.ps1 -Exe (Get-ChildItem x\SH_v*.exe).FullName -Name docs
+      - if: matrix.what == 'view'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for r in RedHaloStudio/Sketchup_Importer martijnberger/pyslapi; do echo "== $r"; curl -s "https://api.github.com/repos/$r/releases?per_page=3" | grep -E '"(tag_name|name|size|browser_download_url)"' | head -30; curl -s "https://api.github.com/repos/$r/git/trees/HEAD?recursive=1" | grep -iE '\.(dll|pyd|skp)"'; done || true

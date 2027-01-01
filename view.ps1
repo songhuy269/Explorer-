@@ -24,6 +24,7 @@ public static class T {
   public static List<string> Visible() { var l = new List<string>(); EnumWindows((h, p) => { if (IsWindowVisible(h)) l.Add(Name(h)); return true; }, IntPtr.Zero); return l; }
   public static void Go(int x, int y) { for (int i = 6; i >= 0; i--) { SetCursorPos(x - i, y); System.Threading.Thread.Sleep(25); } }
   public static void Press(bool right, bool down) { mouse_event(right ? (down ? 8u : 16u) : (down ? 2u : 4u), 0, 0, 0, UIntPtr.Zero); }
+  public static void Wheel(int d) { mouse_event(0x800, 0, 0, unchecked((uint)d), UIntPtr.Zero); }
   public static void Click(bool right) { Press(right, true); System.Threading.Thread.Sleep(60); Press(right, false); System.Threading.Thread.Sleep(60); }
   [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr FindWindowEx(IntPtr p, IntPtr a, string c, string t);
   [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int c);
@@ -106,7 +107,7 @@ $files = @{
 }
 foreach ($f in $files.Keys) { if ($files[$f] -like 'http*') { curl.exe -sL -o "C:\pics\$f" $files[$f] } else { Copy-Item $files[$f] "C:\pics\$f" } }
 Get-ChildItem C:\pics | ForEach-Object { "$($_.Name) $($_.Length)" }
-$settings.pinned = @('C:\pics'); $settings.preview_pane_width = 420
+$settings.pinned = @('C:\pics'); $settings.preview_width = 460
 $session.session_windows[0].place = @{ x = 0; y = 0; width = 1024; height = 720; maximized = $false }
 [IO.File]::WriteAllText("$dir\settings.json", ($settings | ConvertTo-Json -Depth 8)); [IO.File]::WriteAllText("$dir\session.json", ($session | ConvertTo-Json -Depth 8))
 Start-Process $Exe; Start-Sleep 20; Shot 'start' 0 0 1024 768 55
@@ -121,7 +122,8 @@ foreach ($k in 'a1', 'a2', 'b ', 'c ', 'd ', 'e ', 'f ') {
 "--- by mouse, in the pane"
 [Windows.Forms.SendKeys]::SendWait('b '); Start-Sleep 5
 function Drag($x0, $y0, $x1, $y1) { [T]::Go($x0, $y0); [T]::Press($false, $true); foreach ($i in 1..15) { [T]::SetCursorPos($x0 + ($x1 - $x0) * $i / 15, $y0 + ($y1 - $y0) * $i / 15) | Out-Null; Start-Sleep -m 40 }; [T]::Press($false, $false) }
-Drag 800 250 900 290; Start-Sleep 2; Shot 'turned' 0 0 1024 768 60
+Drag 700 250 860 300; Start-Sleep 2; Shot 'turned' 0 0 1024 768 60
+ [T]::Go(780, 250); foreach ($i in 1..4) { [T]::Wheel(120); Start-Sleep -m 150 }; Start-Sleep 2; Shot 'zoomed' 0 0 1024 768 60
 "--- Quick Look"
 [T]::Go(420, 600); [Windows.Forms.SendKeys]::SendWait(' '); Start-Sleep 3; Shot 'look' 0 0 1024 768 60
 [Windows.Forms.SendKeys]::SendWait(' '); Start-Sleep 1
