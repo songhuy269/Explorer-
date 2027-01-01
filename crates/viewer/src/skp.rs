@@ -67,7 +67,7 @@ macro_rules! element {
 impl Api {
     fn open() -> Result<Self, Error> {
         let file = library().ok_or(Error::NeedsSketchUp)?;
-        let wide = arke_core::wide::wide(&file);
+        let wide = arke_core::wide(&file);
         // SAFETY: a path ending in nought; what the library needs is looked for beside it.
         let library = unsafe { LoadLibraryExW(wide.as_ptr(), 0, LOAD_WITH_ALTERED_SEARCH_PATH) };
         if library == 0 {
