@@ -262,6 +262,7 @@ impl Explorer {
             | AppEvent::PreviewImages { .. }
             | AppEvent::PreviewFolderTotal { .. }
             | AppEvent::ZoomImage { .. }
+            | AppEvent::PreviewScene { .. }
             | AppEvent::ZoomSvg { .. }) => self.preview_result(event, cx),
             AppEvent::PathFolders {
                 request,

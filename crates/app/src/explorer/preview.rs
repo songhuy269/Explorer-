@@ -24,9 +24,9 @@
 //!   (Quick Look switches sheets), PowerPoint's embedded thumbnail and every slide's text in the
 //!   pane, slide text cards in Quick Look (page keys turn slides). Parsed by Arke itself; no
 //!   Office or preview handlers.
-//! - CAD, BIM and 3D (`arke_core::models`): STL drawn in 3D; the thumbnails SketchUp, AutoCAD,
-//!   3ds Max and Revit store. Shown as an image, with the file's facts (version, size, counts)
-//!   in the Info list. IFC and Tekla have no picture: their facts are shown as a page.
+//! - Drawings and 3D models (`preview/scene.rs`, `arke_viewer`): turned, moved and zoomed with the
+//!   mouse. What a file carries of itself (`arke_core::models`: its thumbnail, version, size,
+//!   counts) shows first, and is all there is when the model can't be read.
 //! - Anything else: large icon and details. The icon is the list's for it, as in File Explorer
 //!   (#1138): a program's own, or Windows' for a type Arke has no icon for, asked of the shared
 //!   media cache at the preview's size.
@@ -74,6 +74,7 @@ mod office;
 mod pane;
 mod pdf_pane;
 mod quick_look;
+mod scene;
 mod select;
 mod text;
 mod video;
@@ -85,6 +86,7 @@ pub(super) use load::media_details_of;
 pub(super) use pane::preview_frame;
 pub(crate) use pane::{PreviewEvent, PreviewIcon, PreviewPane, PreviewProps, program_rows};
 pub(crate) use pdf_pane::RenderedPage;
+pub(crate) use scene::SceneView;
 pub(super) use select::{TextSelect, select_runs, text_piece};
 use text::TextHead;
 #[cfg(test)]
@@ -206,6 +208,8 @@ pub(crate) enum PreviewBody {
         /// Capture info (photos only)
         info: Option<PhotoInfo>,
     },
+    /// A drawing or a 3D model, moved and turned with the mouse
+    Scene(Box<SceneView>),
     /// Text and code: lines with highlight ranges, read as they come into view
     Text {
         doc: Rc<TextDoc>,
@@ -710,6 +714,7 @@ impl Explorer {
             } => {
                 p.handle_zoom_svg(generation, parsed, sharp, cx);
             }
+            AppEvent::PreviewScene { generation, read } => p.handle_scene(generation, read, cx),
             AppEvent::PreviewFolderTotal { generation, total } => {
                 p.handle_folder_total(generation, total, cx);
             }

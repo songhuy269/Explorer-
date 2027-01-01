@@ -839,6 +839,7 @@ fn wants_file(kind: FileKind, entry: &Entry) -> bool {
         return archive.needs_path() || entry.name.ends_with(".001");
     }
     entry.extension() == "gz"
+        || super::scene::reads(entry.extension())
         || arke_core::filetype::design_file(entry.extension()).is_some()
         || arke_core::filetype::can_raw_thumbnail(entry)
         || arke_core::filetype::can_shell_image_thumbnail(entry)
@@ -1180,6 +1181,7 @@ impl PreviewPane {
         cx: &mut Context<Self>,
     ) {
         let generation = self.previewer.next_generation();
+        self.previewer.reading_scene = super::scene::reads(entry.extension());
         let show_hidden = self.props.show_hidden;
         let sort = self.props.sort;
         let target = entry.clone();
@@ -1290,6 +1292,20 @@ impl PreviewPane {
                     let copy = file.clone();
                     let _ = tx.send(AppEvent::PreviewUnpacked { generation, copy });
                 }
+                // A model that carries no picture of itself: read at once, and only what can't be
+                // is shown as before.
+                let model = super::scene::reads_file(&file, target.size);
+                if model && !super::scene::has_own_picture(target.extension()) {
+                    match crate::model_host::read(&file, &unpacking) {
+                        Ok(scene) => {
+                            let read = Ok(Arc::new(arke_viewer::Painter::new(scene)));
+                            let _ = tx.send(AppEvent::PreviewScene { generation, read });
+                            return;
+                        }
+                        Err(crate::model_host::NoScene::MovedOn) => return,
+                        Err(_) => {}
+                    }
+                }
                 let data = load(
                     fs.as_ref(),
                     shell.as_ref(),
@@ -1308,6 +1324,12 @@ impl PreviewPane {
                 };
                 let unseen = matches!(data, PreviewData::Nothing);
                 let _ = tx.send(AppEvent::Preview { generation, data });
+                // One that does: its picture is there by now, and the model replaces it.
+                if model && super::scene::has_own_picture(target.extension()) {
+                    let read = crate::model_host::read(&file, &unpacking)
+                        .map(|scene| Arc::new(arke_viewer::Painter::new(scene)));
+                    let _ = tx.send(AppEvent::PreviewScene { generation, read });
+                }
                 if unseen && let Some(details) = unseen_size(fs.as_ref(), &path, &target) {
                     let _ = tx.send(AppEvent::PreviewMedia {
                         generation,
@@ -1364,7 +1386,7 @@ impl PreviewPane {
 
     /// Lets go of the picture kept while the next item loaded (`Previewer::leaving`), from the
     /// GPU atlas too.
-    fn release_leaving(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn release_leaving(&mut self, cx: &mut Context<Self>) {
         if let Some(Preview {
             body: PreviewBody::Image { image, .. },
             ..
@@ -1416,6 +1438,10 @@ impl PreviewPane {
                 body: PreviewBody::Slides(view),
                 ..
             }) => view.drop_thumb(cx),
+            Some(Preview {
+                body: PreviewBody::Scene(view),
+                ..
+            }) => view.release(cx),
             Some(Preview {
                 body: PreviewBody::Markdown(_, images),
                 ..

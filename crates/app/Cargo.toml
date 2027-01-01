@@ -27,6 +27,8 @@ arke-remote.workspace = true
 arke-ui.workspace = true
 # The video host's protocol and loop; on Linux its frames' shared memory (#37)
 arke-video.workspace = true
+# Drawings and 3D models the preview turns, zooms and pans
+arke-viewer.workspace = true
 gpui.workspace = true
 gpui_platform.workspace = true
 flume.workspace = true

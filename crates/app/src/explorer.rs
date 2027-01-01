@@ -646,6 +646,11 @@ pub(crate) enum AppEvent {
         parsed: Option<Arc<gpui::ParsedSvg>>,
         sharp: Option<preview::SvgSharp>,
     },
+    /// The drawing or model the preview asked for, or why there is none.
+    PreviewScene {
+        generation: u64,
+        read: Result<Arc<arke_viewer::Painter>, crate::model_host::NoScene>,
+    },
     /// A listing, change or failure for one of the column view's levels above the current folder
     /// (`column` tells which, and it apart from an earlier one's).
     ParentIo {

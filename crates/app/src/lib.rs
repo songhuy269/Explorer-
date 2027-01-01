@@ -123,6 +123,7 @@ mod menu_names;
 mod menu_order;
 mod menu_pin_looks;
 mod menu_rows;
+mod model_host;
 mod net_dialog;
 mod net_space;
 #[cfg_attr(
@@ -217,8 +218,8 @@ use crate::app_windows::open_explorer;
 use crate::assets::Assets;
 use crate::bench::Bench;
 use crate::child_hosts::{
-    prewarm_shell_host, run_overlay_host, run_phone_host, run_shell_host, run_thumb_host,
-    run_video_host,
+    prewarm_shell_host, run_model_host, run_overlay_host, run_phone_host, run_shell_host,
+    run_thumb_host, run_video_host,
 };
 use crate::cli::{Args, BenchArg, edit_label, parse_args, text_args};
 use crate::explorer::Services;
@@ -422,6 +423,7 @@ fn app_main(mut args: Args) {
     if run_shell_host()
         || run_thumb_host()
         || run_video_host()
+        || run_model_host()
         || run_phone_host()
         || run_overlay_host()
     {

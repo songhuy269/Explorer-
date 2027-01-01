@@ -235,6 +235,7 @@ impl PreviewPane {
             || matches!(
                 preview.body,
                 PreviewBody::Image { .. }
+                    | PreviewBody::Scene(_)
                     | PreviewBody::Loading(_)
                     | PreviewBody::Nothing
                     | PreviewBody::Gzip(_)
@@ -586,6 +587,9 @@ impl PreviewPane {
                         if let Some((_, first)) = info.extra.first() {
                             parts.push(first.clone());
                         }
+                    }
+                    PreviewBody::Scene(view) => {
+                        parts.extend(view.info.extra.first().map(|(_, first)| first.clone()));
                     }
                     PreviewBody::Image { width, height, .. }
                         if shows_pixel_size(&preview.path, entry) =>
@@ -942,6 +946,7 @@ impl PreviewPane {
                 height,
                 ..
             } => (*width, *height, image),
+            PreviewBody::Scene(view) => return self.scene_view(view, true, window, cx),
             PreviewBody::Pdf(view) => return self.pdf_look(view, cx),
             PreviewBody::Text { doc, .. } => {
                 let wrap = !Self::is_table_text(preview);
@@ -1228,6 +1233,7 @@ impl PreviewPane {
             .relative()
             .size_full()
             .child(stage)
+            .children(self.reading_note(preview))
             .child(self.zoom_chip(width, height, window.scale_factor(), cx))
             .into_any_element()
     }
@@ -1335,6 +1341,7 @@ pub(super) fn look_backdrop(preview: &Preview) -> gpui::Rgba {
     match &preview.body {
         // Pages to read sit on the stage too, as a sheet (see the Markdown and document bodies).
         PreviewBody::Image { .. }
+        | PreviewBody::Scene(_)
         | PreviewBody::Pdf(_)
         | PreviewBody::Slides(_)
         | PreviewBody::Markdown(..)

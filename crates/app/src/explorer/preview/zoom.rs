@@ -651,6 +651,13 @@ impl PreviewPane {
             self.wheel_zoom(at, notches, scale, cx);
             return;
         }
+        if matches!(
+            self.preview.as_ref().map(|p| &p.body),
+            Some(PreviewBody::Scene(_))
+        ) {
+            self.zoom_scene(Some(at), notches, scale, cx);
+            return;
+        }
         self.previewer.zoom.wheel += notches;
         let whole = self.previewer.zoom.wheel.trunc();
         if whole != 0. {
@@ -691,6 +698,18 @@ impl PreviewPane {
             self.preview.as_ref().map(|p| &p.body),
             Some(PreviewBody::Image { .. })
         );
+        if matches!(
+            self.preview.as_ref().map(|p| &p.body),
+            Some(PreviewBody::Scene(_))
+        ) {
+            match steps {
+                Some(steps) => {
+                    self.zoom_scene(None, steps as f32, window.scale_factor(), cx);
+                }
+                None => self.fit_scene(window.scale_factor(), cx),
+            }
+            return;
+        }
         match steps {
             Some(steps) if image => {
                 let center = self.previewer.zoom.view.get().center();

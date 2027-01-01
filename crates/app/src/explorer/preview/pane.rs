@@ -325,6 +325,10 @@ pub(crate) struct Previewer {
     /// The text selected in the pane and in Quick Look (#273).
     pub(super) pane_select: TextSelect,
     pub(super) look_select: TextSelect,
+    /// The item's model is being read.
+    pub(super) reading_scene: bool,
+    /// Drawings are shown on paper, not on the dark ground.
+    pub(super) paper: bool,
     /// A drag of one of the Quick Look card's edges, which sizes it.
     pub(super) look_drag: Option<super::quick_look::LookDrag>,
     /// The last press in Quick Look was on its card: letting go on the veil doesn't close it.
@@ -362,6 +366,8 @@ impl Previewer {
             look_hscrollbar: ScrollbarDrag::default(),
             pane_select: TextSelect::default(),
             look_select: TextSelect::default(),
+            reading_scene: false,
+            paper: false,
             look_drag: None,
             look_card_press: false,
             folder_total: super::folder_total::FolderTotal::default(),
@@ -868,6 +874,9 @@ impl PreviewPane {
         {
             rows.extend(info.extra.iter().cloned());
         }
+        if let PreviewBody::Scene(view) = &preview.body {
+            rows.extend(view.info.extra.iter().cloned());
+        }
         // A video's or audio file's own details (#574), as File Explorer has them.
         rows.extend(self.media_shown().map(media_rows).into_iter().flatten());
         if let Some(program) = self.program_shown() {
@@ -1132,8 +1141,8 @@ impl PreviewPane {
                 .child(preview_icon(preview, crate::theme::scaled_px(32.)))
                 .child(div().text_center().child(reason.clone()))
                 .into_any_element(),
-            // Drawn with its button by [`Self::locked_body`].
-            PreviewBody::Locked => div().into_any_element(),
+            // Drawn with its button by [`Self::locked_body`], and [`Self::scene_view`].
+            PreviewBody::Locked | PreviewBody::Scene(_) => div().into_any_element(),
             PreviewBody::Nothing => div()
                 .size_full()
                 .flex()
@@ -1746,6 +1755,8 @@ impl PreviewPane {
                                 &self.previewer.scroll,
                                 &self.previewer.scrollbar,
                             )
+                        } else if let PreviewBody::Scene(view) = &preview.body {
+                            self.scene_view(view, false, window, cx)
                         } else if let Some(icon) = self.own_icon(preview) {
                             icon
                         } else if matches!(preview.body, PreviewBody::Locked) {
@@ -1784,7 +1795,8 @@ impl PreviewPane {
                                 body
                             }
                         }
-                    }),
+                    })
+                    .children(self.reading_note(preview)),
             )
             .children((!info_hidden).then(|| self.preview_split_handle(cx)))
             .child(div().flex_none().child(self.pane_title(preview, cx)))

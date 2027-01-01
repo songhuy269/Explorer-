@@ -1,0 +1,33 @@
+[package]
+name = "arke-viewer"
+description = "Drawings and 3D models the preview turns, zooms and pans: reading them (DWG, DXF, IFC, FBX, STL, ...) and drawing them in software"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+# DWG and DXF, read and resolved into lines, fills and text (MPL-2.0, unmodified)
+acadrust = { version = "0.6.9", default-features = false, features = ["parallel", "render", "import"] }
+# FBX and OBJ (MIT): one C file, run only in the model host process
+ufbx = "0.11"
+# Shapes with holes cut into triangles: the one acadrust uses
+earcut = "0.4"
+# Outlines of the letters in a drawing's TrueType texts; already in the build through GPUI
+ttf-parser = "0.25"
+arke-formats.workspace = true
+flate2.workspace = true
+quick-xml.workspace = true
+zip.workspace = true
+thiserror.workspace = true
+log.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+arke-core.workspace = true
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+image.workspace = true

@@ -12,6 +12,7 @@ members = [
     "crates/ui",
     "crates/video",
     "crates/video-host",
+    "crates/viewer",
     "tools/genfiles",
     "tools/genicon",
     "tools/xtask",
@@ -57,6 +58,7 @@ arke-platform = { path = "crates/platform" }
 arke-remote = { path = "crates/remote" }
 arke-ui = { path = "crates/ui" }
 arke-video = { path = "crates/video" }
+arke-viewer = { path = "crates/viewer" }
 
 # The official `gpui` on crates.io stopped at 0.2.2; `gpui-pre` is a weekly snapshot of Zed
 # (0.3.14 = zed@f126950). The API changes between snapshots, so the version is pinned.

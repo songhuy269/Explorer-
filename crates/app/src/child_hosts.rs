@@ -7,7 +7,7 @@ use std::time::Duration;
 
 #[cfg(windows)]
 use crate::platform::overlay_host;
-use crate::video_host;
+use crate::{model_host, video_host};
 #[cfg(windows)]
 use crate::{phone_host, platform, shell_host, thumb_host};
 
@@ -55,6 +55,19 @@ pub(crate) fn run_video_host() -> bool {
         return false;
     }
     video_host::run();
+    true
+}
+
+/// `arke.exe --model-host`: reads a drawing or a 3D model for the preview (see `model_host.rs`).
+/// No window, no residency or settings.
+pub(crate) fn run_model_host() -> bool {
+    if std::env::args_os()
+        .nth(1)
+        .is_none_or(|a| a != model_host::HOST_ARG)
+    {
+        return false;
+    }
+    model_host::run();
     true
 }
 

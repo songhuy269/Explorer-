@@ -361,6 +361,9 @@ const STAYS_LOCAL: &[&str] = &[
     // a number that resets the zoom when clicked.
     "explorer/preview/quick_look.rs doc_zoom_chip",
     "explorer/preview/quick_look.rs zoom_chip",
+    // A model's pill, as those: the sides to look from are words in it.
+    "explorer/preview/scene.rs scene_buttons",
+    "explorer/preview/scene.rs side_button",
     // The search box's scope: a part of the text box, not a button beside it.
     "explorer/scope.rs render_scope_chip",
     "page_filter.rs scope_chip",
